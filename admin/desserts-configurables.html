@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Desserts personnalisables — Espace admin — Le Carnet du Chef</title>
+  <meta name="robots" content="noindex, nofollow">
+  <link rel="icon" href="../favicon/favicon.ico" sizes="any">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,wght@0,500;0,600;0,700;1,500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../css/variables.css">
+  <link rel="stylesheet" href="../css/style.css">
+  <link rel="stylesheet" href="admin.css">
+</head>
+
+<body class="admin-body"
+      data-category="desserts-configurables"
+      data-category-label="Desserts personnalisables">
+
+<div id="category-app" class="admin-app" hidden>
+  <aside id="category-sidebar" class="admin-sidebar" aria-label="Navigation de l'administration">
+    <div class="admin-sidebar-brand">Le Carnet <span>du Chef</span></div>
+
+    <nav class="admin-nav">
+      <a class="admin-nav-item" href="index.html">⌂ <span>Tableau de bord</span></a>
+      <a class="admin-nav-item" href="index.html">▣ <span>Commandes</span></a>
+      <a class="admin-nav-item" href="index.html">🍽️ <span>Produits / Menus</span></a>
+
+      <div class="admin-nav-submenu" role="group" aria-label="Produits / Menus">
+        <a class="admin-nav-item admin-nav-subitem" data-category="formules" href="formules.html?v=20260927">• <span>Formules</span></a>
+        <a class="admin-nav-item admin-nav-subitem" data-category="plats" href="plats.html?v=20260927">• <span>Plats</span></a>
+        <a class="admin-nav-item admin-nav-subitem" data-category="boissons" href="boissons.html?v=20260927">• <span>Boissons</span></a>
+        <a class="admin-nav-item admin-nav-subitem" data-category="desserts" href="desserts.html?v=20260927">• <span>Desserts</span></a>
+        <a class="admin-nav-item admin-nav-subitem" data-category="desserts-configurables" href="desserts-configurables.html">• <span>Desserts personnalisables</span></a>
+      </div>
+
+      <a class="admin-nav-item" href="index.html">▤ <span>Stocks</span></a>
+      <a class="admin-nav-item" href="index.html">✉ <span>Demandes</span></a>
+      <a class="admin-nav-item" href="index.html">▤ <span>Devis</span></a>
+      <a class="admin-nav-item" href="index.html">▧ <span>Factures</span></a>
+      <a class="admin-nav-item" href="index.html">€ <span>Paiements</span></a>
+      <a class="admin-nav-item" href="index.html">↩ <span>Remboursements</span></a>
+      <a class="admin-nav-item" href="index.html">◎ <span>Clients</span></a>
+      <a class="admin-nav-item" href="index.html">⚙ <span>Paramètres</span></a>
+    </nav>
+  </aside>
+
+  <div class="admin-main">
+    <header class="admin-topbar">
+      <div class="admin-topbar-title">
+        <button id="category-menu-toggle" class="admin-mobile-menu"
+                type="button" aria-label="Ouvrir la navigation"
+                aria-expanded="false">☰</button>
+        <div>
+          <p class="admin-eyebrow">ESPACE ADMIN</p>
+          <h1 id="category-page-title">Desserts personnalisables</h1>
+        </div>
+      </div>
+
+      <div class="admin-user">
+        <span>Connecté en tant que</span>
+        <strong id="category-user-email"></strong>
+      </div>
+
+      <button id="category-logout-btn" class="btn btn-secondary" type="button">
+        🚪 Se déconnecter
+      </button>
+    </header>
+
+    <main class="admin-content">
+      <div class="admin-section-heading">
+        <div>
+          <p class="admin-eyebrow">CONFIGURATION DU CATALOGUE</p>
+          <h2>Desserts personnalisables</h2>
+        </div>
+        <p class="muted">Gérez les bases, les catégories et les ingrédients à composer.</p>
+      </div>
+
+      <div class="admin-alert">
+        <strong>Fonctionnement</strong>
+        <p>Chaque dessert possède un prix de base. Les ingrédients sélectionnés par le client sont ajoutés individuellement au prix de départ.</p>
+        <p>Les ingrédients utilisent la gestion de stock existante de la collection <strong>produits</strong>.</p>
+      </div>
+
+      <section id="bases-section" class="admin-section">
+        <div class="admin-section-heading">
+          <div>
+            <p class="admin-eyebrow">ÉTAPE 1</p>
+            <h3>Bases personnalisables</h3>
+          </div>
+        </div>
+
+        <div id="bases-list" aria-live="polite">
+          <p class="muted">Les bases enregistrées apparaîtront ici.</p>
+        </div>
+
+        <form id="base-form">
+          <input type="hidden" id="base-id">
+
+          <div class="admin-form-grid">
+            <div class="form-field">
+              <label for="base-name">Nom de la base</label>
+              <input id="base-name" type="text" placeholder="Crêpe, gaufre…" required>
+            </div>
+
+            <div class="form-field">
+              <label for="base-price">Prix de base (€)</label>
+              <input id="base-price" type="number" min="0" step="0.01" required>
+            </div>
+
+            <div class="form-field admin-field-full">
+              <label for="base-description">Description</label>
+              <textarea id="base-description" rows="3"></textarea>
+            </div>
+
+            <div class="form-field admin-field-full">
+              <label for="base-photo">Photo (URL)</label>
+              <input id="base-photo" type="url" placeholder="URL de la photo">
+            </div>
+
+            <div class="form-field">
+              <label for="base-order">Ordre d'affichage</label>
+              <input id="base-order" type="number" min="0" step="1" value="0" required>
+            </div>
+          </div>
+
+          <div class="admin-checkboxes">
+            <label class="admin-checkbox">
+              <input id="base-active" type="checkbox" checked>
+              Base active
+            </label>
+          </div>
+
+          <div class="admin-form-actions">
+            <button id="base-save-btn" type="submit" class="btn btn-primary">Créer la base</button>
+            <button id="base-cancel-btn" type="button" class="btn btn-secondary" hidden>Annuler</button>
+          </div>
+        </form>
+
+        <div id="bases-status" class="admin-alert" hidden aria-live="polite"></div>
+      </section>
+
+      <section id="categories-section" class="admin-section">
+        <div class="admin-section-heading">
+          <div>
+            <p class="admin-eyebrow">ÉTAPE 2</p>
+            <h3>Catégories d'ingrédients</h3>
+          </div>
+        </div>
+
+        <div class="form-field admin-field-full">
+          <label for="category-base-select">Base concernée</label>
+          <select id="category-base-select" required>
+            <option value="">Sélectionnez une base</option>
+          </select>
+        </div>
+
+        <div id="categories-list" aria-live="polite">
+          <p class="muted">Sélectionnez une base pour afficher ses catégories.</p>
+        </div>
+
+        <form id="category-form">
+          <input type="hidden" id="category-id">
+
+          <div class="admin-form-grid">
+            <div class="form-field">
+              <label for="category-name">Nom de la catégorie</label>
+              <input id="category-name" type="text" placeholder="Nappages, fruits…" required>
+            </div>
+
+            <div class="form-field">
+              <label for="category-order">Ordre d'affichage</label>
+              <input id="category-order" type="number" min="0" step="1" value="0" required>
+            </div>
+          </div>
+
+          <div class="admin-checkboxes">
+            <label class="admin-checkbox">
+              <input id="category-required" type="checkbox">
+              Sélection obligatoire
+            </label>
+          </div>
+
+          <div class="admin-form-actions">
+            <button id="category-save-btn" type="submit" class="btn btn-primary">Ajouter la catégorie</button>
+            <button id="category-cancel-btn" type="button" class="btn btn-secondary" hidden>Annuler</button>
+          </div>
+        </form>
+
+        <div id="categories-status" class="admin-alert" hidden aria-live="polite"></div>
+      </section>
+
+      <section id="ingredients-section" class="admin-section">
+        <div class="admin-section-heading">
+          <div>
+            <p class="admin-eyebrow">ÉTAPE 3</p>
+            <h3>Ingrédients personnalisables</h3>
+          </div>
+        </div>
+
+        <div class="admin-alert">
+          <p>Chaque ingrédient possède son propre prix et son propre stock. Un même ingrédient peut être associé à plusieurs bases.</p>
+        </div>
+
+        <div id="ingredients-list" aria-live="polite">
+          <p class="muted">Les ingrédients enregistrés apparaîtront ici.</p>
+        </div>
+
+        <form id="ingredient-form">
+          <input type="hidden" id="ingredient-id">
+
+          <div class="admin-form-grid">
+            <div class="form-field">
+              <label for="ingredient-name">Nom de l'ingrédient</label>
+              <input id="ingredient-name" type="text" required>
+            </div>
+
+            <div class="form-field">
+              <label for="ingredient-price">Prix individuel (€)</label>
+              <input id="ingredient-price" type="number" min="0" step="0.01" required>
+            </div>
+
+            <div class="form-field">
+              <label for="ingredient-order">Ordre d'affichage</label>
+              <input id="ingredient-order" type="number" min="0" step="1" value="0" required>
+            </div>
+
+            <div class="form-field">
+              <label for="ingredient-stock-initial">Stock initial</label>
+              <input id="ingredient-stock-initial" type="number" min="0" step="1" value="0" required>
+            </div>
+
+            <div class="form-field">
+              <label for="ingredient-stock-alert">Seuil d'alerte</label>
+              <input id="ingredient-stock-alert" type="number" min="0" step="1" value="0" required>
+            </div>
+
+            <div class="form-field">
+              <label for="ingredient-stock-available">Stock disponible</label>
+              <input id="ingredient-stock-available" type="number" min="0" step="1" value="0" required>
+            </div>
+
+            <div class="form-field admin-field-full">
+              <label for="ingredient-category-select">Catégorie</label>
+              <select id="ingredient-category-select" required>
+                <option value="">Sélectionnez une catégorie</option>
+              </select>
+            </div>
+
+            <div class="form-field admin-field-full">
+              <label>Bases compatibles</label>
+              <div id="ingredient-bases-options" class="admin-checkboxes">
+                <p class="muted">Les bases disponibles apparaîtront ici.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="admin-checkboxes">
+            <label class="admin-checkbox">
+              <input id="ingredient-active" type="checkbox" checked>
+              Ingrédient actif
+            </label>
+          </div>
+
+          <div class="admin-form-actions">
+            <button id="ingredient-save-btn" type="submit" class="btn btn-primary">Créer l'ingrédient</button>
+            <button id="ingredient-cancel-btn" type="button" class="btn btn-secondary" hidden>Annuler</button>
+          </div>
+        </form>
+
+        <div id="ingredients-status" class="admin-alert" hidden aria-live="polite"></div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<script type="module" src="category-page.js"></script>
+<script type="module" src="desserts-configurables.js"></script>
+</body>
+</html>

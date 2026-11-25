@@ -11,7 +11,7 @@ const SITE_URL = defineSecret("SITE_URL");
 const GOOGLE_MAPS_API_KEY = defineSecret("GOOGLE_MAPS_API_KEY");
 if (!admin.apps.length) admin.initializeApp();
 const db = getFirestore();
-const { getFormules, getProduits, getCommandesConfig } = require("./catalog");
+const { getFormules, getProduits, getDessertsConfigurables, getCommandesConfig } = require("./catalog");
 const { createPayment, CreatePaymentError } = require("./createPayment");
 const { createInvoiceCheckoutSession, createQuoteCheckoutSession, getCheckoutStatus, handleStripeWebhook } = require("./stripe");
 const { refundPayment, deleteOrder } = require("./adminFinance");
@@ -20,8 +20,28 @@ const { submitDemande } = require("./demandes");
 async function requireAuthenticatedUser(req) {
   const header = req.get("authorization") || "";
   const match = header.match(/^Bearer\s+(.+)$/i);
-  if (!match) throw new Error("Authentification requise.");
-  return admin.auth().verifyIdToken(match[1]);
+  if (!match) {
+    const error = new Error("Authentification requise.");
+    error.status = 401;
+    throw error;
+  }
+
+  let decoded;
+  try {
+    decoded = await admin.auth().verifyIdToken(match[1]);
+  } catch {
+    const error = new Error("Jeton d'authentification invalide.");
+    error.status = 401;
+    throw error;
+  }
+
+  if (decoded.admin !== true) {
+    const error = new Error("Accès réservé à l'administrateur.");
+    error.status = 403;
+    throw error;
+  }
+
+  return decoded;
 }
 
 const createPaymentHttp = onRequest({ region: "europe-west9", cors: true, secrets: [STRIPE_SECRET_KEY, RESEND_API_KEY, RESEND_FROM_EMAIL, SITE_URL, GOOGLE_MAPS_API_KEY] }, async (req, res) => {
@@ -41,6 +61,7 @@ const createInvoicePaymentHttp = onRequest({ region: "europe-west9", cors: true,
   }
 
   try {
+    await requireAuthenticatedUser(req);
     return res.status(200).json({
       ok: true,
       ...(await createInvoiceCheckoutSession({
@@ -49,9 +70,10 @@ const createInvoicePaymentHttp = onRequest({ region: "europe-west9", cors: true,
     });
   } catch (error) {
     console.error("Erreur paiement facture :", error);
-    return res.status(400).json({
+    const status = error?.status || 400;
+    return res.status(status).json({
       ok: false,
-      code: "INVOICE_PAYMENT_ERROR",
+      code: status === 401 ? "UNAUTHENTICATED" : status === 403 ? "FORBIDDEN" : "INVOICE_PAYMENT_ERROR",
       message: error?.message || "Le paiement de la facture ne peut pas être préparé."
     });
   }
@@ -95,8 +117,8 @@ const sendQuoteEmailHttp = onRequest({ region: "europe-west9", cors: true, secre
     return res.status(200).json({ ok: true, emailId: data?.id || null, recipient: email, attachment: `${devisId}.pdf` });
   } catch (error) {
     console.error("Erreur envoi devis email :", error);
-    const status = error?.message === "Authentification requise." ? 401 : 400;
-    return res.status(status).json({ ok: false, code: status === 401 ? "UNAUTHENTICATED" : "QUOTE_EMAIL_ERROR", message: status === 401 ? "Authentification administrateur requise." : error?.message || "Envoi du devis impossible." });
+    const status = error?.status || 400;
+    return res.status(status).json({ ok: false, code: status === 401 ? "UNAUTHENTICATED" : status === 403 ? "FORBIDDEN" : "QUOTE_EMAIL_ERROR", message: status === 401 ? "Authentification administrateur requise." : error?.message || "Envoi du devis impossible." });
   }
 });
 
@@ -231,10 +253,10 @@ const sendInvoiceEmailHttp = onRequest({
     });
   } catch (error) {
     console.error("Erreur envoi facture :", error);
-    const status = error?.message === "Authentification requise." ? 401 : 400;
+    const status = error?.status || 400;
     return res.status(status).json({
       ok: false,
-      code: status === 401 ? "UNAUTHENTICATED" : "INVOICE_EMAIL_ERROR",
+      code: status === 401 ? "UNAUTHENTICATED" : status === 403 ? "FORBIDDEN" : "INVOICE_EMAIL_ERROR",
       message: status === 401
         ? "Authentification administrateur requise."
         : error?.message || "Envoi de la facture impossible."
@@ -333,10 +355,10 @@ const sendInvoicePaymentLinkHttp = onRequest({
     });
   } catch (error) {
     console.error("Erreur envoi lien paiement facture :", error);
-    const status = error?.message === "Authentification requise." ? 401 : 400;
+    const status = error?.status || 400;
     return res.status(status).json({
       ok: false,
-      code: status === 401 ? "UNAUTHENTICATED" : "INVOICE_PAYMENT_EMAIL_ERROR",
+      code: status === 401 ? "UNAUTHENTICATED" : status === 403 ? "FORBIDDEN" : "INVOICE_PAYMENT_EMAIL_ERROR",
       message: status === 401
         ? "Authentification administrateur requise."
         : error?.message || "Envoi du lien de paiement impossible."
@@ -356,20 +378,24 @@ const stripeWebhook = onRequest({ region: "europe-west9", cors: false, secrets: 
   catch (error) { console.error("Erreur webhook Stripe :", error); return res.status(400).json({ ok: false, code: "STRIPE_WEBHOOK_ERROR", message: "Webhook Stripe invalide ou impossible à traiter." }); }
 });
 
-function projectCatalogueItem(item, { product = false } = {}) { const projected = { id: item?.id, nom: item?.nom, prix: item?.prix, ordre: item?.ordre, actif: item?.actif, stockDisponible: item?.stockDisponible, description: item?.description, photo: item?.photo, composition: item?.composition, produitsAutorises: item?.produitsAutorises, categorieFormule: item?.categorieFormule, typeOffre: item?.typeOffre, formats: item?.formats, bloquee: item?.bloquee === true }; if (product) { projected.categorie = item?.categorie; projected.categorieOffre = item?.categorieOffre; projected.typeProduit = item?.typeProduit; } return projected; }
+function projectCatalogueItem(item, { product = false } = {}) { const projected = { id: item?.id, nom: item?.nom, prix: item?.prix, ordre: item?.ordre, actif: item?.actif, stockDisponible: item?.stockDisponible, description: item?.description, photo: item?.photo, composition: item?.composition, produitsAutorises: item?.produitsAutorises, categorieFormule: item?.categorieFormule, typeOffre: item?.typeOffre, formats: item?.formats, bloquee: item?.bloquee === true }; if (product) { projected.categorie = item?.categorie; projected.categorieOffre = item?.categorieOffre; projected.typeProduit = item?.typeProduit; projected.baseIds = item?.baseIds; projected.categorieIngredientId = item?.categorieIngredientId; } return projected; }
+
+function projectDessertConfigurable(item) { return { id: item?.id, nom: item?.nom, prixBase: item?.prixBase, description: item?.description, photo: item?.photo, actif: item?.actif, ordre: item?.ordre, categoriesIngredients: Array.isArray(item?.categoriesIngredients) ? item.categoriesIngredients.map((category) => ({ id: category?.id, nom: category?.nom, ordre: category?.ordre, obligatoire: category?.obligatoire === true })) : [] }; }
 const getCatalogue = onRequest({ region: "europe-west9", cors: true }, async (req, res) => {
   if (req.method !== "GET") { res.set("Allow", "GET"); return res.status(405).json({ ok: false, code: "METHOD_NOT_ALLOWED", message: "Method Not Allowed" }); }
   try {
-    const [formules, produits] = await Promise.all([
+    const [formules, produits, dessertsConfigurables] = await Promise.all([
       getFormules(),
-      getProduits()
+      getProduits(),
+      getDessertsConfigurables()
     ]);
 
     return res.status(200).json({
       formules: formules.map((f) => projectCatalogueItem(f)),
-      produits: produits.map((p) => projectCatalogueItem(p, { product: true }))
+      produits: produits.map((p) => projectCatalogueItem(p, { product: true })),
+      dessertsConfigurables: dessertsConfigurables.map((item) => projectDessertConfigurable(item))
     });
   }
   catch (error) { console.error("Erreur de lecture du catalogue public :", error); return res.status(500).json({ ok: false, code: "INTERNAL_ERROR", message: "Le catalogue ne peut pas être chargé pour le moment." }); }
 });
-module.exports = { getFormules, getProduits, getCommandesConfig, createPayment: createPaymentHttp, createInvoicePayment: createInvoicePaymentHttp, sendQuoteEmail: sendQuoteEmailHttp, sendInvoiceEmail: sendInvoiceEmailHttp, sendInvoicePaymentLink: sendInvoicePaymentLinkHttp, getPaymentStatus: getPaymentStatusHttp, stripeWebhook, getCatalogue, submitDemande, refundPayment, deleteOrder };
+module.exports = { getFormules, getProduits, getDessertsConfigurables, getCommandesConfig, createPayment: createPaymentHttp, createInvoicePayment: createInvoicePaymentHttp, sendQuoteEmail: sendQuoteEmailHttp, sendInvoiceEmail: sendInvoiceEmailHttp, sendInvoicePaymentLink: sendInvoicePaymentLinkHttp, getPaymentStatus: getPaymentStatusHttp, stripeWebhook, getCatalogue, submitDemande, refundPayment, deleteOrder };

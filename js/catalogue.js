@@ -1,4 +1,4 @@
-import { addToCart, addPetitDejeunerToCart, addComposedOfferToCart, addProductToCart, getCart, removeLine, updateLineQuantity, getCartTotal } from "./panier.js?v=20260925";
+import { addToCart, addPetitDejeunerToCart, addComposedOfferToCart, addProductToCart, addConfigurableDessertToCart, getCart, removeLine, updateLineQuantity, getCartTotal } from "./panier.js?v=20261124";
 
 const GET_CATALOGUE_URL="https://europe-west9-carnet-du-chef.cloudfunctions.net/getCatalogue";
 const euro=new Intl.NumberFormat("fr-FR",{style:"currency",currency:"EUR"});
@@ -191,6 +191,101 @@ function renderDishGallery(){
  dishGalleryItems.forEach((p,i)=>{const b=document.createElement("button");b.type="button";b.className="dish-thumb"+(i===dishGalleryIndex?" is-active":"");b.setAttribute("aria-label","Voir "+(p.nom||"plat"));b.innerHTML=image(p.photo,p.nom);b.addEventListener("click",()=>{dishGalleryIndex=i;renderDishGallery();});thumbs.appendChild(b);});
 }
 function normalize(){data.formules=data.formules.filter(f=>f?.actif!==false).sort((a,b)=>Number(a.ordre||0)-Number(b.ordre||0));}
+
+function openDessertConfigurator(base){
+ const categories=(Array.isArray(base.categoriesIngredients)?base.categoriesIngredients:[])
+  .slice().sort((a,b)=>Number(a.ordre||0)-Number(b.ordre||0));
+ const ingredients=data.produits.filter(p=>
+  p?.actif!==false &&
+  p?.typeProduit==="ingredientPersonnalisable" &&
+  Array.isArray(p.baseIds) &&
+  p.baseIds.map(String).includes(String(base.id)) &&
+  Number(p.stockDisponible)>0
+ );
+ const euroPrice=value=>euro.format(Number(value)||0);
+ const escapeHtml=value=>String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+ const overlay=document.createElement("div");
+ overlay.className="cdc-dessert-overlay";
+ overlay.style.cssText="position:fixed;inset:0;z-index:10000;background:#0009;display:flex;align-items:center;justify-content:center;padding:16px;overflow:auto;";
+ const panel=document.createElement("div");
+ panel.setAttribute("role","dialog");
+ panel.setAttribute("aria-modal","true");
+ panel.setAttribute("aria-label","Composer votre dessert");
+ panel.style.cssText="background:#fff;color:#26352d;width:min(620px,100%);max-height:90vh;overflow:auto;border-radius:16px;padding:22px;box-shadow:0 12px 50px #0004;";
+ const selected=new Map();
+ panel.innerHTML='<div style="display:flex;justify-content:space-between;gap:12px;align-items:center"><div><h2 style="margin:0 0 5px">Composez votre dessert</h2><p style="margin:0;color:#68756d">'+escapeHtml(base.nom)+'</p></div><button type="button" data-dessert-close aria-label="Fermer" style="font-size:24px;border:0;background:none;cursor:pointer">×</button></div><p style="margin:16px 0">Prix de base : <strong>'+euroPrice(base.prixBase)+'</strong></p><div data-dessert-categories></div><div style="display:flex;align-items:center;gap:12px;margin-top:18px"><label for="cdc-dessert-quantity">Quantité</label><input id="cdc-dessert-quantity" type="number" min="1" max="50" value="1" style="width:75px;padding:8px"></div><p style="font-size:18px;margin:18px 0">Total unitaire : <strong data-dessert-total></strong></p><p data-dessert-error role="alert" style="color:#a22"></p><button type="button" data-dessert-confirm style="width:100%;padding:13px;border:0;border-radius:9px;background:#536b58;color:white;font-weight:bold;cursor:pointer">Ajouter au panier</button>';
+ const categoryHost=panel.querySelector("[data-dessert-categories]");
+ categories.forEach(category=>{
+  const categoryId=String(category.id||"");
+  const matching=ingredients.filter(p=>String(p.categorieIngredientId||"")===categoryId);
+  const section=document.createElement("section");
+  section.style.cssText="border-top:1px solid #e5e9e5;padding:14px 0";
+  const heading=document.createElement("h3");
+  heading.style.margin="0 0 8px";
+  heading.textContent=String(category.nom||"Ingrédients")+(category.obligatoire?" · obligatoire":" · au choix");
+  section.appendChild(heading);
+  if(!matching.length){
+   const empty=document.createElement("p");
+   empty.textContent="Aucun ingrédient disponible pour le moment.";
+   section.appendChild(empty);
+  }
+  matching.forEach(product=>{
+   const label=document.createElement("label");
+   label.style.cssText="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:7px 0";
+   const left=document.createElement("span");
+   const checkbox=document.createElement("input");
+   checkbox.type="checkbox";
+   checkbox.dataset.ingredientId=String(product.id);
+   checkbox.addEventListener("change",()=>{
+    if(checkbox.checked)selected.set(String(product.id),product);
+    else selected.delete(String(product.id));
+    updateTotal();
+   });
+   left.append(checkbox,document.createTextNode(" "+String(product.nom||"Ingrédient")));
+   const price=document.createElement("strong");
+   price.textContent="+"+euroPrice(product.prix);
+   label.append(left,price);
+   section.appendChild(label);
+  });
+  categoryHost.appendChild(section);
+ });
+ const updateTotal=()=>{
+  const amount=(Number(base.prixBase)||0)+Array.from(selected.values()).reduce((sum,p)=>sum+(Number(p.prix)||0),0);
+  panel.querySelector("[data-dessert-total]").textContent=euroPrice(amount);
+ };
+ updateTotal();
+ const close=()=>overlay.remove();
+ panel.querySelector("[data-dessert-close]").addEventListener("click",close);
+ overlay.addEventListener("click",event=>{if(event.target===overlay)close();});
+ panel.querySelector("[data-dessert-confirm]").addEventListener("click",()=>{
+  const error=panel.querySelector("[data-dessert-error]");
+  const missing=categories.find(category=>
+   category.obligatoire &&
+   !Array.from(selected.values()).some(p=>String(p.categorieIngredientId||"")===String(category.id||""))
+  );
+  if(missing){
+   error.textContent="Veuillez choisir au moins un ingrédient dans la catégorie « "+String(missing.nom||"")+"».";
+   return;
+  }
+  const quantity=Math.max(1,Math.min(50,parseInt(panel.querySelector("#cdc-dessert-quantity").value,10)||1));
+  const composants=Array.from(selected.values()).map(product=>{
+   const category=categories.find(c=>String(c.id)===String(product.categorieIngredientId));
+   return {
+    categorie:String(product.categorieIngredientId||""),
+    categorieNom:String(category?.nom||"Ingrédient"),
+    produitId:String(product.id),
+    produitNom:String(product.nom||""),
+    prix:Number(product.prix)||0
+   };
+  });
+  addConfigurableDessertToCart({base,quantite:quantity,composants});
+  close();
+ });
+ overlay.appendChild(panel);
+ document.body.appendChild(overlay);
+}
+
+
 function renderHome(){
  const host=document.querySelector("#catalogue-sections");
  if(!host)return;
@@ -216,7 +311,7 @@ function renderHome(){
 
  productSections.forEach(({category,title,description})=>{
    const products=data.produits.filter(
-     p=>p?.categorie===category&&p?.actif!==false
+     p=>p?.categorie===category&&p?.actif!==false&&p?.typeProduit!=="ingredientPersonnalisable"
    );
    if(!products.length)return;
 
@@ -259,6 +354,42 @@ function renderHome(){
      });
    });
  });
+
+
+ const dessertBases=(Array.isArray(data.dessertsConfigurables)?data.dessertsConfigurables:[])
+  .filter(base=>base?.actif!==false);
+ if(dessertBases.length){
+  const sec=document.createElement("section");
+  sec.className="catalogue-section";
+  sec.innerHTML='<div class="section-heading"><div><h2>Nos desserts à composer</h2><p>Choisissez vos ingrédients et créez votre dessert.</p></div></div><div class="formula-grid" data-dessert-bases></div>';
+  const grid=sec.querySelector("[data-dessert-bases]");
+  dessertBases.forEach(base=>{
+   const card=document.createElement("article");
+   card.className="catalogue-product-tile";
+   card.style.cssText="padding:18px;border:1px solid #e5e9e5;border-radius:12px";
+   if(base.photo){
+     const photo=document.createElement("img");
+     photo.src=String(base.photo);
+     photo.alt=String(base.nom||"Dessert à composer");
+     photo.loading="lazy";
+     photo.style.cssText="display:block;width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:8px;margin-bottom:12px";
+     card.appendChild(photo);
+   }
+   const heading=document.createElement("h3");
+   heading.textContent=String(base.nom||"Dessert à composer");
+   const description=document.createElement("p");
+   description.textContent=String(base.description||"Composez votre dessert selon vos envies.");
+   const price=document.createElement("p");
+   price.textContent="À partir de "+euro.format(Number(base.prixBase)||0);
+   const button=document.createElement("button");
+   button.type="button";
+   button.textContent="Personnaliser mon dessert";
+   button.addEventListener("click",()=>openDessertConfigurator(base));
+   card.append(heading,description,price,button);
+   grid.appendChild(card);
+  });
+  host.appendChild(sec);
+ }
 
  const chef=data.formules.filter(f=>categoryOf(f)==="chef");
  if(chef.length){
@@ -694,7 +825,9 @@ function renderSideCart(){
    const name=line.type==="produit"?String(line.produitNom||line.formuleNom||"Produit"):String(line.formuleNom||"Formule");
    const components=line.type==="produit"
      ?"À la carte · "+String(line.categorie||"Produit")
-     :["petit-dejeuner","brunch","box","fromages"].includes(String(line.type||"").toLowerCase())
+     :line.type==="dessert-personnalisable"
+       ?(line.composants||[]).map(x=>String(x.categorieNom||x.categorie)+" : "+String(x.produitNom||"")).join(" · ")
+       :["petit-dejeuner","brunch","box","fromages"].includes(String(line.type||"").toLowerCase())
        ?String(line.formatNom||"Format")+" · "+String(Number(line.personnes)||1)+" personne"+((Number(line.personnes)||1)>1?"s":"")+" · "+(line.composants||[]).map(x=>String(x.elementNom||x.produitId||"Élément")+(Number(x.quantiteParFormat)>1?" × "+Number(x.quantiteParFormat):"")).join(" · ")
        :(line.composants||[]).map(x=>x.categorie+" : "+x.produitNom+" × "+x.quantiteParFormule).join(" · ");
    return '<article class="cart-line"><div class="cart-line-title"><span>'+escapeHtml(name)+' × '+line.quantite+'</span><span>'+euro.format((Number(line.prixUnitaire)||0)*line.quantite)+'</span></div><div class="cart-components">'+escapeHtml(components)+'</div><div class="cart-actions"><button data-minus="'+line.lineId+'">−</button><strong>'+line.quantite+'</strong><button data-plus="'+line.lineId+'">+</button><button data-remove="'+line.lineId+'">Supprimer</button></div></article>';
@@ -711,7 +844,9 @@ function renderFullCart(){
    const name=line.type==="produit"?String(line.produitNom||line.formuleNom||"Produit"):String(line.formuleNom||"Formule");
    const components=line.type==="produit"
      ?"À la carte · "+String(line.categorie||"Produit")
-     :["petit-dejeuner","brunch","box","fromages"].includes(String(line.type||"").toLowerCase())
+     :line.type==="dessert-personnalisable"
+       ?(line.composants||[]).map(x=>String(x.categorieNom||x.categorie)+" : "+String(x.produitNom||"")).join(" · ")
+       :["petit-dejeuner","brunch","box","fromages"].includes(String(line.type||"").toLowerCase())
        ?String(line.formatNom||"Format")+" · "+String(Number(line.personnes)||1)+" personne"+((Number(line.personnes)||1)>1?"s":"")+" · "+(line.composants||[]).map(x=>String(x.elementNom||x.produitId||"Élément")+(Number(x.quantiteParFormat)>1?" × "+Number(x.quantiteParFormat):"")).join(" · ")
        :(line.composants||[]).map(x=>x.categorie+" : "+x.produitNom+" × "+x.quantiteParFormule).join(" · ");
    return '<article class="cart-line"><div class="cart-line-title"><span>'+escapeHtml(name)+' × '+line.quantite+'</span><span>'+euro.format((Number(line.prixUnitaire)||0)*line.quantite)+'</span></div><div class="cart-components">'+escapeHtml(components)+'</div><div class="cart-actions"><button data-minus="'+line.lineId+'">−</button><strong>'+line.quantite+'</strong><button data-plus="'+line.lineId+'">+</button><button data-remove="'+line.lineId+'">Supprimer</button></div></article>';
@@ -726,10 +861,10 @@ function pay(){if(getCart().lines.length)location.href="validation-commande.html
 async function load(){
  try{
   const r=await fetch(GET_CATALOGUE_URL,{cache:"no-store"});if(!r.ok)throw new Error();
-  data=await r.json();normalize();
+  data=await r.json();if(!Array.isArray(data.dessertsConfigurables))data.dessertsConfigurables=[];normalize();
   if(!Array.isArray(data.formules)||!Array.isArray(data.produits))throw new Error();
   productsByCategory=new Map();
-  data.produits.filter(p=>p?.actif!==false).forEach(p=>{
+  data.produits.filter(p=>p?.actif!==false&&p?.typeProduit!=="ingredientPersonnalisable").forEach(p=>{
     const category=String(p.categorie||"").trim();
     if(!category)return;
     if(!productsByCategory.has(category))productsByCategory.set(category,[]);

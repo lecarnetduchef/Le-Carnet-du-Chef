@@ -581,6 +581,27 @@
             continue;
           }
 
+          if (lineType === "dessert-personnalisable") {
+            if (!line.formuleId || !line.formuleNom) {
+              return "La base du dessert personnalisé est incomplète.";
+            }
+            if (!Number.isInteger(Number(line.quantite)) || Number(line.quantite) <= 0) {
+              return "Une quantité de dessert personnalisé est invalide.";
+            }
+            if (!Array.isArray(line.composants)) {
+              return "La composition du dessert personnalisé est invalide.";
+            }
+            for (const component of line.composants) {
+              if (!component.produitId || !component.produitNom || !component.categorie) {
+                return "Un ingrédient du dessert personnalisé est incomplet.";
+              }
+              if (!Number.isInteger(Number(component.quantiteParFormule)) || Number(component.quantiteParFormule) <= 0) {
+                return "La quantité d’un ingrédient du dessert est invalide.";
+              }
+            }
+            continue;
+          }
+
           if (!line.formuleId || !line.formuleNom) {
             return "Une ligne de formule est incomplète. Revenez au catalogue et vérifiez votre commande.";
           }

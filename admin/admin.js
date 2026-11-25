@@ -551,36 +551,55 @@ async function renderStocks() {
       });
 
       const actionCell = document.createElement("td");
-      const deleteButton = document.createElement("button");
 
-      deleteButton.type = "button";
-      deleteButton.className = "btn btn-secondary";
-      deleteButton.textContent = "Supprimer";
+      if (product.typeProduit === "ingredientPersonnalisable") {
+        const managedLabel = document.createElement("span");
+        managedLabel.textContent = "Géré dans Desserts personnalisables";
+        actionCell.appendChild(managedLabel);
+      } else {
+        const deleteButton = document.createElement("button");
+        deleteButton.type = "button";
+        deleteButton.className = "btn btn-secondary";
+        deleteButton.textContent = "Supprimer";
 
-      deleteButton.addEventListener("click", async () => {
-        const confirmed = window.confirm(
-          `Supprimer définitivement le stock « ${product.nom || "Produit sans nom"} » ?`
-        );
-
-        if (!confirmed) return;
-
-        try {
-          await deleteDoc(doc(db, "produits", product.id));
-          row.remove();
-
-          if (!els.stocksTableBody.children.length) {
-            els.stocksTableBody.innerHTML =
-              '<tr><td colspan="7" class="muted">Aucun produit enregistré.</td></tr>';
-          }
-        } catch (error) {
-          console.error("Impossible de supprimer le stock :", error);
-          window.alert(
-            `Suppression impossible : ${error?.message || "erreur inconnue"}`
+        deleteButton.addEventListener("click", async () => {
+          const confirmed = window.confirm(
+            `Supprimer définitivement le stock « ${product.nom || "Produit sans nom"} » ?`
           );
-        }
-      });
+          if (!confirmed) return;
 
-      actionCell.appendChild(deleteButton);
+          try {
+            const latestSnapshot = await getDoc(doc(db, "produits", product.id));
+
+            if (!latestSnapshot.exists()) {
+              row.remove();
+              return;
+            }
+
+            if (latestSnapshot.data().typeProduit === "ingredientPersonnalisable") {
+              window.alert("Cet ingrédient doit être géré depuis Desserts personnalisables.");
+              await renderStocks();
+              return;
+            }
+
+            await deleteDoc(doc(db, "produits", product.id));
+            row.remove();
+
+            if (!els.stocksTableBody.children.length) {
+              els.stocksTableBody.innerHTML =
+                '<tr><td colspan="7" class="muted">Aucun produit enregistré.</td></tr>';
+            }
+          } catch (error) {
+            console.error("Impossible de supprimer le stock :", error);
+            window.alert(
+              `Suppression impossible : ${error?.message || "erreur inconnue"}`
+            );
+          }
+        });
+
+        actionCell.appendChild(deleteButton);
+      }
+
       row.appendChild(actionCell);
 
       els.stocksTableBody.appendChild(row);
@@ -1351,9 +1370,17 @@ async function createFactureStripePayment(factureId = null) {
   }
 
   try {
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+      throw new Error("Session administrateur expirée. Reconnectez-vous.");
+    }
+    const token = await currentUser.getIdToken();
     const response = await fetch("https://europe-west9-carnet-du-chef.cloudfunctions.net/createInvoicePayment", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`
+      },
       body: JSON.stringify({ factureId: id })
     });
 

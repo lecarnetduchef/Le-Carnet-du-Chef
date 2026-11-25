@@ -86,6 +86,46 @@ export function addToCart({ formule, quantite, composants }) {
   window.dispatchEvent(new CustomEvent('cdc-cart-updated', { detail: getCart() }));
 }
 
+export function addConfigurableDessertToCart({ base, quantite, composants }) {
+  const quantity = Math.max(1, Number.parseInt(quantite, 10) || 1);
+  if (!base?.id || !Array.isArray(composants)) return;
+
+  const cleanComponents = composants.map((item) => ({
+    categorie: String(item.categorie || ""),
+      categorieNom: String(item.categorieNom || item.categorie || ""),
+    produitId: String(item.produitId || ""),
+    produitNom: String(item.produitNom || ""),
+    quantiteParFormule: 1
+  }));
+
+  if (cleanComponents.some((item) => !item.categorie || !item.produitId)) return;
+
+  const key = `dessert-personnalisable::${base.id}::` +
+    cleanComponents.map((item) => `${item.categorie}:${item.produitId}`).sort().join("|");
+
+  const price = Number(base.prixBase) +
+    composants.reduce((total, item) => total + (Number(item.prix) || 0), 0);
+
+  const existing = cart.lines.find((line) => line.lineId === key);
+
+  if (existing) {
+    existing.quantite += quantity;
+  } else {
+    cart.lines.push({
+      lineId: key,
+      type: "dessert-personnalisable",
+      formuleId: String(base.id),
+      formuleNom: String(base.nom || "Dessert à composer"),
+      prixUnitaire: price,
+      quantite: quantity,
+      composants: cleanComponents
+    });
+  }
+
+  saveCart();
+  window.dispatchEvent(new CustomEvent("cdc-cart-updated", { detail: getCart() }));
+}
+
 export function addPetitDejeunerToCart({ formule, format, quantite }) {
   const quantity = Math.max(1, Number.parseInt(quantite, 10) || 1);
   const formuleId = String(formule?.id || "");
@@ -242,6 +282,10 @@ function renderCart() {
         })
         .join(" · ");
       components.textContent = `${format} · ${personnes} personne${personnes > 1 ? "s" : ""}${composition ? " · " + composition : ""}`;
+    } else if (line.type === "dessert-personnalisable") {
+      components.textContent = (Array.isArray(line.composants) ? line.composants : [])
+        .map((item) => `${item.categorieNom || item.categorie} : ${item.produitNom}`)
+        .join(" · ");
     } else {
       components.textContent = (Array.isArray(line.composants) ? line.composants : [])
         .map((item) =>

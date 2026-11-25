@@ -239,6 +239,7 @@ function renderDetail(order) {
             "petit-dejeuner": "Petit Déjeuner",
             "brunch": "Brunch",
             "fromages": "Plateaux de fromages",
+            "dessert-personnalisable": "Dessert personnalisable",
             "box": "Box",
             "formule": "Formule"
           };

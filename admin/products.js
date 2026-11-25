@@ -4,6 +4,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   orderBy,
   query,
@@ -65,6 +66,21 @@ function toPrice(value) {
   const number = Number(value);
   if (!Number.isFinite(number) || number < 0) throw new Error("Le prix doit être un nombre supérieur ou égal à 0.");
   return Math.round(number * 100) / 100;
+}
+
+
+async function assertClassicProduct(productId) {
+  const snapshot = await getDoc(doc(db, "produits", productId));
+
+  if (!snapshot.exists()) {
+    throw new Error("Ce produit n'existe plus.");
+  }
+
+  if (snapshot.data().typeProduit === "ingredientPersonnalisable") {
+    throw new Error("Cet ingrédient doit être géré depuis le configurateur de desserts.");
+  }
+
+  return snapshot.data();
 }
 
 function resetForm() {
@@ -188,7 +204,10 @@ async function loadProducts() {
     const snapshot = await getDocs(productsQuery);
     currentProducts = snapshot.docs
       .map((item) => ({ id: item.id, ...item.data() }))
-      .filter((product) => String(product.categorie || "").trim() === pageCategory);
+      .filter((product) =>
+        String(product.categorie || "").trim() === pageCategory &&
+        product.typeProduit !== "ingredientPersonnalisable"
+      );
     renderProducts();
     setStatus(`${currentProducts.length} ${pageCategory.toLowerCase()}${currentProducts.length > 1 ? "s" : ""} chargé${currentProducts.length > 1 ? "s" : ""}.`);
   } catch (error) {
@@ -230,6 +249,7 @@ async function saveProduct(event) {
     };
 
     if (id) {
+      await assertClassicProduct(id);
       await updateDoc(doc(db, "produits", id), data);
       setStatus("Produit modifié. Le stock initial, le stock réservé et le stock vendu ont été conservés.");
     } else {
@@ -255,6 +275,7 @@ async function saveProduct(event) {
 async function toggleProduct(product) {
   if (!currentUser) return;
   try {
+    await assertClassicProduct(product.id);
     await updateDoc(doc(db, "produits", product.id), {
       actif: product.actif === false,
       updatedAt: serverTimestamp()
@@ -274,6 +295,7 @@ async function deleteProduct(product) {
   if (!confirmed) return;
 
   try {
+    await assertClassicProduct(product.id);
     await deleteDoc(doc(db, "produits", product.id));
     setStatus("Produit supprimé avec succès.");
     await loadProducts();
@@ -287,6 +309,7 @@ async function adjustAvailableStock() {
   if (!currentUser || !idInput.value) return;
   try {
     const newAvailable = toNonNegativeInteger(stockAdjustment.value, "Le nouveau stock disponible");
+    await assertClassicProduct(idInput.value);
     await updateDoc(doc(db, "produits", idInput.value), {
       stockDisponible: newAvailable,
       updatedAt: serverTimestamp()

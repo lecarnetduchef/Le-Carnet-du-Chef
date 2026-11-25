@@ -28,6 +28,10 @@ service cloud.firestore {
       allow read, write: if admin();
     }
 
+    match /dessertsConfigurables/{dessertId} {
+      allow read, write: if admin();
+    }
+
     match /formules/{formuleId} {
       allow read, write: if admin();
     }

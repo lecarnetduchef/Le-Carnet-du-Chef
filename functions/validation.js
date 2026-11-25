@@ -50,15 +50,18 @@ function composition(formule) {
   return map;
 }
 
-async function validateCartIntent(input, { getFormules, getProduits } = {}) {
+async function validateCartIntent(input, { getFormules, getProduits, getDessertsConfigurables } = {}) {
   if (typeof getFormules !== "function" || typeof getProduits !== "function") fail("Catalogue serveur indisponible.", "SERVER_CATALOG_UNAVAILABLE");
   const lines = Array.isArray(input?.lignes) ? input.lignes : [];
   if (!lines.length) fail("Le panier est vide.", "EMPTY_CART");
   if (lines.length > MAX_LINES) fail(`Maximum ${MAX_LINES} lignes.`, "TOO_MANY_LINES");
 
-  const [formules, produits] = await Promise.all([
+  const [formules, produits, dessertsConfigurables] = await Promise.all([
     getFormules(),
-    getProduits()
+    getProduits(),
+    typeof getDessertsConfigurables === "function"
+      ? getDessertsConfigurables()
+      : Promise.resolve([])
   ]);
 
   const formulas = new Map(formules.map(x => [x.id, x]));
@@ -115,6 +118,103 @@ async function validateCartIntent(input, { getFormules, getProduits } = {}) {
         prixUnitaire: price,
         quantite: quantity,
         composants: []
+      });
+
+      return;
+    }
+
+    if (lineType === "dessert-personnalisable") {
+      if (typeof getDessertsConfigurables !== "function") {
+        fail("Catalogue des desserts personnalisables indisponible.", "SERVER_CATALOG_UNAVAILABLE");
+      }
+
+      const baseId = text(line?.formuleId);
+      const base = dessertsConfigurables.find((item) => item.id === baseId);
+
+      if (!base) fail(`Ligne ${i + 1}: base de dessert introuvable.`, "INVALID_CONFIGURABLE_DESSERT");
+      if (base.actif !== true) fail(`Ligne ${i + 1}: base de dessert inactive.`, "CONFIGURABLE_DESSERT_INACTIVE");
+
+      const quantity = Number(line?.quantite);
+      if (!Number.isInteger(quantity) || quantity <= 0 || quantity > MAX_QUANTITY) {
+        fail(`Ligne ${i + 1}: quantité invalide.`, "INVALID_QUANTITY");
+      }
+
+      const basePrice = Number(base.prixBase);
+      if (!Number.isFinite(basePrice) || basePrice < 0) {
+        fail(`Ligne ${i + 1}: prix de base serveur invalide.`, "INVALID_SERVER_PRICE");
+      }
+
+      const categories = Array.isArray(base.categoriesIngredients) ? base.categoriesIngredients : [];
+      const components = Array.isArray(line?.composants) ? line.composants : [];
+      const seenIngredients = new Set();
+      const selectedCategories = new Set();
+      const cleanComponents = [];
+      let serverPrice = basePrice;
+
+      for (const raw of components) {
+        const produitId = text(raw?.produitId);
+        const categoryId = text(raw?.categorie);
+
+        if (!produitId || !categoryId || seenIngredients.has(produitId)) {
+          fail(`Ligne ${i + 1}: ingrédient invalide ou sélectionné plusieurs fois.`, "INVALID_CONFIGURABLE_INGREDIENT");
+        }
+
+        const category = categories.find((item) => item.id === categoryId);
+        if (!category) {
+          fail(`Ligne ${i + 1}: catégorie d'ingrédient non autorisée.`, "INVALID_CONFIGURABLE_CATEGORY");
+        }
+
+        const ingredient = products.get(produitId);
+        if (!ingredient || ingredient.typeProduit !== "ingredientPersonnalisable") {
+          fail(`Ligne ${i + 1}: ingrédient personnalisable introuvable.`, "INVALID_CONFIGURABLE_INGREDIENT");
+        }
+        if (ingredient.actif !== true) {
+          fail(`Ligne ${i + 1}: ingrédient indisponible.`, "CONFIGURABLE_INGREDIENT_INACTIVE");
+        }
+        if (!Array.isArray(ingredient.baseIds) || !ingredient.baseIds.includes(baseId)) {
+          fail(`Ligne ${i + 1}: ingrédient incompatible avec cette base.`, "CONFIGURABLE_INGREDIENT_BASE_MISMATCH");
+        }
+        if (ingredient.categorieIngredientId !== categoryId) {
+          fail(`Ligne ${i + 1}: catégorie incorrecte pour cet ingrédient.`, "CONFIGURABLE_INGREDIENT_CATEGORY_MISMATCH");
+        }
+
+        const available = Number(ingredient.stockDisponible);
+        if (!Number.isInteger(available) || available <= 0) {
+          fail(`Ligne ${i + 1}: ingrédient en rupture de stock.`, "PRODUCT_UNAVAILABLE");
+        }
+
+        const ingredientPrice = Number(ingredient.prix);
+        if (!Number.isFinite(ingredientPrice) || ingredientPrice < 0) {
+          fail(`Ligne ${i + 1}: prix serveur invalide pour un ingrédient.`, "INVALID_SERVER_PRICE");
+        }
+
+        seenIngredients.add(produitId);
+        selectedCategories.add(categoryId);
+        demanded.set(produitId, (demanded.get(produitId) || 0) + quantity);
+        serverPrice += ingredientPrice;
+
+        cleanComponents.push({
+          produitId: ingredient.id,
+          produitNom: String(ingredient.nom || ""),
+          categorie: String(category.nom || categoryId),
+          quantiteParFormule: 1
+        });
+      }
+
+      for (const category of categories) {
+        if (category.obligatoire === true && !selectedCategories.has(category.id)) {
+          fail(`Ligne ${i + 1}: la catégorie ${category.nom || ""} est obligatoire.`, "REQUIRED_CONFIGURABLE_CATEGORY");
+        }
+      }
+
+      validated.push({
+        lineIndex: i,
+        type: "dessert-personnalisable",
+        formuleId: base.id,
+        formuleNom: String(base.nom || "Dessert à composer"),
+        prixUnitaire: Number(serverPrice.toFixed(2)),
+        quantite: quantity,
+        composants: cleanComponents
       });
 
       return;
