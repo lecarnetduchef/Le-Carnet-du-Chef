@@ -19,8 +19,20 @@ function validateValidatedPricing(pricing) {
   for (const line of pricing.lignes) {
     if (!Number.isInteger(line.prixUnitaireCentimes) || line.prixUnitaireCentimes < 0 || !Number.isInteger(line.sousTotalCentimes) || line.sousTotalCentimes < 0 || !Number.isInteger(line.quantite) || line.quantite <= 0) fail("Prix ou quantité serveur invalide.", "INVALID_SERVER_PRICING");
   }
-  if (!Number.isInteger(pricing.sousTotalCentimes) || pricing.sousTotalCentimes < 0 || !Number.isInteger(pricing.fraisLivraisonCentimes) || pricing.fraisLivraisonCentimes < 0 || !Number.isInteger(pricing.totalCentimes) || pricing.totalCentimes < 0) fail("Montants serveur invalides.", "INVALID_SERVER_PRICING");
-  if (pricing.totalCentimes !== pricing.sousTotalCentimes + pricing.fraisLivraisonCentimes) fail("Total serveur incohérent.", "INVALID_SERVER_PRICING");
+  const reduction = pricing.reductionCentimes ?? 0;
+  const sousTotalApresRemise = pricing.sousTotalApresRemiseCentimes ?? pricing.sousTotalCentimes - reduction;
+
+  if (!Number.isInteger(pricing.sousTotalCentimes) || pricing.sousTotalCentimes < 0
+      || !Number.isInteger(reduction) || reduction < 0 || reduction > pricing.sousTotalCentimes
+      || !Number.isInteger(sousTotalApresRemise) || sousTotalApresRemise !== pricing.sousTotalCentimes - reduction
+      || !Number.isInteger(pricing.fraisLivraisonCentimes) || pricing.fraisLivraisonCentimes < 0
+      || !Number.isInteger(pricing.totalCentimes) || pricing.totalCentimes < 0) {
+    fail("Montants serveur invalides.", "INVALID_SERVER_PRICING");
+  }
+
+  if (pricing.totalCentimes !== sousTotalApresRemise + pricing.fraisLivraisonCentimes) {
+    fail("Total serveur incohérent.", "INVALID_SERVER_PRICING");
+  }
 }
 
 function buildLines(pricing) {
@@ -87,10 +99,13 @@ function buildOrderData({ commandeId, numeroCommande, requestId, pricing, client
     allergies: optionalText(allergies),
     montants: {
       sousTotalCentimes: pricing.sousTotalCentimes,
+      reductionCentimes: pricing.reductionCentimes ?? 0,
+      sousTotalApresRemiseCentimes: pricing.sousTotalApresRemiseCentimes ?? pricing.sousTotalCentimes,
       fraisLivraisonCentimes: pricing.fraisLivraisonCentimes,
       totalCentimes: pricing.totalCentimes,
       devise: CURRENCY,
     },
+    promotion: pricing.promotion || null,
     livraison: {
       distanceKm: pricing.livraison?.distanceKm ?? null,
       fraisCentimes: pricing.fraisLivraisonCentimes,
@@ -119,7 +134,80 @@ async function createPendingPaymentAttempt(args) {
     if (!attemptSnapshot.exists) fail("Tentative de paiement introuvable.", "PAYMENT_ATTEMPT_NOT_FOUND");
 
     const attempt = attemptSnapshot.data();
-    if (attempt.status === "paid" && attempt.commandeId) return { idempotent: true, ...attempt };
+
+    if (["paid", "free", "awaiting_payment"].includes(attempt.status) && attempt.commandeId) {
+      if (
+        !attempt.orderData ||
+        typeof attempt.orderData !== "object" ||
+        Array.isArray(attempt.orderData) ||
+        String(attempt.orderData.commandeId || "") !== String(attempt.commandeId) ||
+        attempt.orderData.requestId !== validRequestId
+      ) {
+        fail("Les données de la commande existante sont absentes ou incohérentes.", "PAYMENT_ATTEMPT_NOT_READY");
+      }
+
+      const existingOrderData = attempt.orderData;
+      const existingPromotion = existingOrderData?.promotion || null;
+
+      if (existingPromotion) {
+        const reservationRef = db.collection("promotionReservations").doc(validRequestId);
+        const reservationSnapshot = await transaction.get(reservationRef);
+
+        if (!reservationSnapshot.exists) {
+          fail("Réservation promotionnelle introuvable.", "PROMO_RESERVATION_NOT_FOUND");
+        }
+
+        const reservation = reservationSnapshot.data();
+        if (
+          reservation.status !== "reserved" &&
+          !(attempt.status === "paid" && reservation.status === "consumed") &&
+          !(attempt.status === "free" && reservation.status === "consumed")
+        ) {
+          fail("La réservation promotionnelle n'est plus valide.", "PROMO_RESERVATION_NOT_ACTIVE");
+        }
+
+        if (
+          reservation.code !== existingPromotion.code ||
+          reservation.campaignId !== existingPromotion.campaignId
+        ) {
+          fail("La réservation ne correspond pas à la commande existante.", "PROMO_RESERVATION_CONFLICT");
+        }
+      }
+
+      return { idempotent: true, ...attempt };
+    }
+
+    if (attempt.status !== "creating") {
+      fail("Cette tentative ne peut plus être préparée.", "PAYMENT_ATTEMPT_NOT_READY");
+    }
+
+    const promotion = args.pricing?.promotion || null;
+    if (promotion) {
+      if (
+        typeof promotion.code !== "string" ||
+        !promotion.code.trim() ||
+        typeof promotion.campaignId !== "string" ||
+        !promotion.campaignId.trim()
+      ) {
+        fail("Informations de réservation promotionnelle invalides.", "PROMO_RESERVATION_INVALID");
+      }
+
+      const reservationRef = db.collection("promotionReservations").doc(validRequestId);
+      const reservationSnapshot = await transaction.get(reservationRef);
+
+      if (!reservationSnapshot.exists) {
+        fail("Réservation promotionnelle introuvable.", "PROMO_RESERVATION_NOT_FOUND");
+      }
+
+      const reservation = reservationSnapshot.data();
+      if (
+        reservation.status !== "reserved" ||
+        reservation.code !== promotion.code ||
+        reservation.campaignId !== promotion.campaignId
+      ) {
+        fail("La réservation promotionnelle n'est plus valide.", "PROMO_RESERVATION_NOT_ACTIVE");
+      }
+    }
 
     const commandeId = attempt.commandeId || db.collection("commandes").doc().id;
     const numeroCommande = attempt.numeroCommande || `CDC-${commandeId.slice(0, 8).toUpperCase()}`;
@@ -136,7 +224,7 @@ async function createPendingPaymentAttempt(args) {
     });
 
     return {
-      idempotent: attempt.status === "awaiting_payment",
+      idempotent: false,
       status: "awaiting_payment",
       commandeId,
       numeroCommande,
@@ -186,7 +274,32 @@ async function finalizePaidOrder({ requestId, transactionId, paidAt = null, stri
 
     const attempt = attemptSnapshot.data();
     if (attempt.status === "paid" && attempt.commandeId) {
-      return { idempotent: true, commandeId: String(attempt.commandeId), numeroCommande: String(attempt.numeroCommande || "") };
+      const commandeId = String(attempt.commandeId);
+      const orderRef = db.collection("commandes").doc(commandeId);
+      const orderSnapshot = await transaction.get(orderRef);
+      const existingOrder = orderSnapshot.exists ? orderSnapshot.data() || {} : {};
+      const payment = existingOrder.paiement || {};
+      const orderData = attempt.orderData || {};
+
+      if (!orderSnapshot.exists
+          || orderData.requestId !== validRequestId
+          || orderData.commandeId !== commandeId
+          || existingOrder.requestId !== validRequestId
+          || existingOrder.commandeId !== commandeId
+          || payment.provider !== "stripe"
+          || payment.statut !== "paye"
+          || payment.transactionId !== cleanTransactionId
+          || (attempt.paymentTransactionId && attempt.paymentTransactionId !== cleanTransactionId)
+          || (stripeCheckoutSessionId && payment.checkoutSessionId !== stripeCheckoutSessionId)
+          || (attempt.stripeCheckoutSessionId && payment.checkoutSessionId !== attempt.stripeCheckoutSessionId)) {
+        fail("La commande payée ne correspond pas à la tentative de paiement.", "PAID_ORDER_INCONSISTENT");
+      }
+
+      return {
+        idempotent: true,
+        commandeId,
+        numeroCommande: String(attempt.numeroCommande || existingOrder.numeroCommande || ""),
+      };
     }
 
     if (attempt.status !== "awaiting_payment" || !attempt.orderData || !attempt.commandeId) {
@@ -197,9 +310,68 @@ async function finalizePaidOrder({ requestId, transactionId, paidAt = null, stri
     const orderRef = db.collection("commandes").doc(commandeId);
     const orderSnapshot = await transaction.get(orderRef);
 
+    let promotionReservationRef = null;
+    let promotionReservationSnapshot = null;
+    let promotionCodeRef = null;
+    let promotionCodeSnapshot = null;
+    let promotionCampaignRef = null;
+    let promotionCampaignSnapshot = null;
+
+    const promotion = attempt.orderData.promotion || null;
+
+    if (promotion) {
+      if (!promotion.code || !promotion.campaignId) {
+        fail("Informations de réservation promotionnelle invalides.", "INVALID_PROMOTION_RESERVATION");
+      }
+
+      promotionReservationRef = db.collection("promotionReservations").doc(validRequestId);
+      promotionCodeRef = db.collection("promotionCodes").doc(String(promotion.code));
+      promotionCampaignRef = db.collection("promotionCampaigns").doc(String(promotion.campaignId));
+
+      [
+        promotionReservationSnapshot,
+        promotionCodeSnapshot,
+        promotionCampaignSnapshot,
+      ] = await Promise.all([
+        transaction.get(promotionReservationRef),
+        transaction.get(promotionCodeRef),
+        transaction.get(promotionCampaignRef),
+      ]);
+
+      if (!promotionReservationSnapshot.exists || !promotionCodeSnapshot.exists || !promotionCampaignSnapshot.exists) {
+        fail("Réservation promotionnelle introuvable.", "PROMO_RESERVATION_NOT_FOUND");
+      }
+
+      const reservation = promotionReservationSnapshot.data();
+      const existingOrderIsPaid = orderSnapshot.exists
+        && orderSnapshot.data()?.paiement?.provider === "stripe"
+        && orderSnapshot.data()?.paiement?.statut === "paye";
+      const expectedReservationStatus = existingOrderIsPaid ? "consumed" : "reserved";
+
+      if (reservation.status !== expectedReservationStatus
+          || reservation.code !== promotion.code
+          || reservation.campaignId !== promotion.campaignId) {
+        fail(
+          "État de réservation promotionnelle incohérent avec la commande.",
+          existingOrderIsPaid ? "PAID_ORDER_INCONSISTENT" : "PROMO_RESERVATION_NOT_ACTIVE"
+        );
+      }
+    }
+
     if (orderSnapshot.exists) {
       const existingOrder = orderSnapshot.data() || {};
       if (existingOrder.paiement?.provider === "stripe" && existingOrder.paiement?.statut === "paye") {
+        const payment = existingOrder.paiement;
+        if (attempt.orderData?.requestId !== validRequestId
+            || String(attempt.orderData?.commandeId || "") !== commandeId
+            || existingOrder.requestId !== validRequestId
+            || existingOrder.commandeId !== commandeId
+            || payment.transactionId !== cleanTransactionId
+            || (stripeCheckoutSessionId && payment.checkoutSessionId !== stripeCheckoutSessionId)
+            || (attempt.stripeCheckoutSessionId && payment.checkoutSessionId !== attempt.stripeCheckoutSessionId)) {
+          fail("La commande payée ne correspond pas à la tentative de paiement.", "PAID_ORDER_INCONSISTENT");
+        }
+
         transaction.update(attemptRef, {
           status: "paid",
           paymentTransactionId: existingOrder.paiement.transactionId || cleanTransactionId,
@@ -248,6 +420,40 @@ const stockTargets = stockEntries.map(([productId, needed]) => ({
       }
     }
 
+    if (promotion) {
+      const codeData = promotionCodeSnapshot.data();
+      const campaignData = promotionCampaignSnapshot.data();
+      const reservations = Number(codeData.reservations || 0);
+      const utilisations = Number(codeData.utilisations || 0);
+      const nombreUtilisations = Number(campaignData.nombreUtilisations || 0);
+      const reservationsCampagne = Number(campaignData.reservations || 0);
+
+      if (!Number.isSafeInteger(reservations) || reservations < 1
+          || !Number.isSafeInteger(utilisations) || utilisations < 0
+          || !Number.isSafeInteger(nombreUtilisations) || nombreUtilisations < 0
+          || !Number.isSafeInteger(reservationsCampagne) || reservationsCampagne < 1) {
+        fail("Compteurs promotionnels incohérents.", "PROMO_COUNTERS_INVALID");
+      }
+
+      transaction.update(promotionCodeRef, {
+        reservations: reservations - 1,
+        utilisations: utilisations + 1,
+        updatedAt: Timestamp.now(),
+      });
+
+      transaction.update(promotionCampaignRef, {
+        nombreUtilisations: nombreUtilisations + 1,
+        reservations: reservationsCampagne - 1,
+        updatedAt: Timestamp.now(),
+      });
+
+      transaction.update(promotionReservationRef, {
+        status: "consumed",
+        consumedAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      });
+    }
+
     transaction.create(orderRef, {
       ...attempt.orderData,
       statut: "nouvelle",
@@ -289,6 +495,220 @@ const stockTargets = stockEntries.map(([productId, needed]) => ({
   });
 }
 
+
+async function finalizeFreeOrder({ requestId }) {
+  const validRequestId = validateRequestId(requestId);
+  const attemptRef = db.collection("paymentAttempts").doc(validRequestId);
+
+  return db.runTransaction(async (transaction) => {
+    const attemptSnapshot = await transaction.get(attemptRef);
+
+    if (!attemptSnapshot.exists) {
+      fail("Tentative de paiement introuvable.", "PAYMENT_ATTEMPT_NOT_FOUND");
+    }
+
+    const attempt = attemptSnapshot.data();
+    const commandeId = String(attempt.commandeId || "");
+
+    if (!commandeId) {
+      fail("Commande introuvable.", "PAYMENT_ATTEMPT_NOT_READY");
+    }
+
+    const orderRef = db.collection("commandes").doc(commandeId);
+    const orderSnapshot = await transaction.get(orderRef);
+
+    if (attempt.status === "free" && orderSnapshot.exists) {
+      const existingOrder = orderSnapshot.data();
+      const existingPromotion = attempt.orderData?.promotion || null;
+      const reservationRef = db.collection("promotionReservations").doc(validRequestId);
+      const reservationSnapshot = await transaction.get(reservationRef);
+      const reservation = reservationSnapshot.exists ? reservationSnapshot.data() : null;
+
+      if (
+        !existingOrder ||
+        existingOrder.commandeId !== commandeId ||
+        existingOrder.requestId !== validRequestId ||
+        existingOrder.paiement?.statut !== "offert" ||
+        existingOrder.paiement?.provider !== "promotion" ||
+        !existingPromotion?.code ||
+        !existingPromotion?.campaignId ||
+        !reservation ||
+        reservation.status !== "consumed" ||
+        reservation.code !== existingPromotion.code ||
+        reservation.campaignId !== existingPromotion.campaignId
+      ) {
+        fail("La commande offerte existante est incohérente.", "FREE_ORDER_INCONSISTENT");
+      }
+
+      return {
+        idempotent: true,
+        commandeId,
+        numeroCommande: String(attempt.numeroCommande || ""),
+      };
+    }
+
+    if (attempt.status !== "awaiting_payment" || !attempt.orderData) {
+      fail("La tentative de paiement n'est pas prête à être finalisée.", "PAYMENT_ATTEMPT_NOT_READY");
+    }
+
+    const orderData = attempt.orderData;
+    const montants = orderData.montants || {};
+    const reduction = Number(montants.reductionCentimes);
+    const sousTotal = Number(montants.sousTotalCentimes);
+    const apresRemise = Number(montants.sousTotalApresRemiseCentimes);
+    const livraison = Number(montants.fraisLivraisonCentimes);
+    const total = Number(montants.totalCentimes);
+
+    if (
+      !Number.isSafeInteger(sousTotal) || sousTotal < 0 ||
+      !Number.isSafeInteger(reduction) || reduction <= 0 ||
+      !Number.isSafeInteger(apresRemise) || apresRemise !== sousTotal - reduction ||
+      !Number.isSafeInteger(livraison) || livraison < 0 ||
+      !Number.isSafeInteger(total) || total !== 0 ||
+      apresRemise + livraison !== 0
+    ) {
+      fail("Cette commande ne peut pas être finalisée gratuitement.", "INVALID_FREE_ORDER_TOTAL");
+    }
+
+    const promotion = orderData.promotion || null;
+
+    if (!promotion?.code || !promotion?.campaignId) {
+      fail("Une réservation promotionnelle est obligatoire.", "INVALID_PROMOTION_RESERVATION");
+    }
+
+    const promotionReservationRef = db.collection("promotionReservations").doc(validRequestId);
+    const promotionCodeRef = db.collection("promotionCodes").doc(String(promotion.code));
+    const promotionCampaignRef = db.collection("promotionCampaigns").doc(String(promotion.campaignId));
+
+    const [
+      promotionReservationSnapshot,
+      promotionCodeSnapshot,
+      promotionCampaignSnapshot,
+    ] = await Promise.all([
+      transaction.get(promotionReservationRef),
+      transaction.get(promotionCodeRef),
+      transaction.get(promotionCampaignRef),
+    ]);
+
+    if (
+      !promotionReservationSnapshot.exists ||
+      !promotionCodeSnapshot.exists ||
+      !promotionCampaignSnapshot.exists
+    ) {
+      fail("Réservation promotionnelle introuvable.", "PROMO_RESERVATION_NOT_FOUND");
+    }
+
+    const reservation = promotionReservationSnapshot.data();
+
+    if (
+      reservation.status !== "reserved" ||
+      reservation.code !== promotion.code ||
+      reservation.campaignId !== promotion.campaignId
+    ) {
+      fail("Réservation promotionnelle invalide ou déjà consommée.", "PROMO_RESERVATION_NOT_ACTIVE");
+    }
+
+    if (orderSnapshot.exists) {
+      fail("Une commande existe déjà pour cette tentative.", "ORDER_ALREADY_EXISTS");
+    }
+
+    const requirements = requiredStockByProduct(orderData);
+    const stockEntries = [...requirements.entries()];
+    const stockTargets = stockEntries.map(([productId, needed]) => ({ productId, needed }));
+    const stockRefs = stockTargets.map(({ productId }) => db.collection("produits").doc(productId));
+    const stockSnapshots = stockRefs.length ? await transaction.getAll(...stockRefs) : [];
+
+    for (let i = 0; i < stockSnapshots.length; i += 1) {
+      const snapshot = stockSnapshots[i];
+      const target = stockTargets[i];
+
+      if (!snapshot.exists) {
+        fail(`${target.productId} introuvable lors de la finalisation.`, "STOCK_PRODUCT_NOT_FOUND");
+      }
+
+      const available = Number(snapshot.data()?.stockDisponible);
+
+      if (!Number.isInteger(available) || available < target.needed) {
+        fail(`Stock insuffisant pour ${target.productId}.`, "INSUFFICIENT_STOCK_AFTER_PAYMENT");
+      }
+    }
+
+    const codeData = promotionCodeSnapshot.data();
+    const campaignData = promotionCampaignSnapshot.data();
+    const reservations = Number(codeData.reservations || 0);
+    const utilisations = Number(codeData.utilisations || 0);
+    const nombreUtilisations = Number(campaignData.nombreUtilisations || 0);
+    const reservationsCampagne = Number(campaignData.reservations || 0);
+
+    if (
+      !Number.isSafeInteger(reservations) || reservations < 1 ||
+      !Number.isSafeInteger(utilisations) || utilisations < 0 ||
+      !Number.isSafeInteger(nombreUtilisations) || nombreUtilisations < 0 ||
+      !Number.isSafeInteger(reservationsCampagne) || reservationsCampagne < 1
+    ) {
+      fail("Compteurs promotionnels incohérents.", "PROMO_COUNTERS_INVALID");
+    }
+
+    const now = Timestamp.now();
+
+    transaction.update(promotionCodeRef, {
+      reservations: reservations - 1,
+      utilisations: utilisations + 1,
+      updatedAt: now,
+    });
+
+    transaction.update(promotionCampaignRef, {
+      nombreUtilisations: nombreUtilisations + 1,
+      reservations: reservationsCampagne - 1,
+      updatedAt: now,
+    });
+
+    transaction.update(promotionReservationRef, {
+      status: "consumed",
+      consumedAt: now,
+      updatedAt: now,
+    });
+
+    transaction.create(orderRef, {
+      ...orderData,
+      statut: "nouvelle",
+      paiement: {
+        ...(orderData.paiement || {}),
+        provider: "promotion",
+        statut: "offert",
+        orderId: null,
+        transactionId: null,
+        checkoutSessionId: null,
+        checkoutUrl: null,
+        paidAt: now,
+      },
+    });
+
+    for (let i = 0; i < stockSnapshots.length; i += 1) {
+      const target = stockTargets[i];
+      const current = Number(stockSnapshots[i].data().stockDisponible);
+
+      transaction.update(stockRefs[i], {
+        stockDisponible: current - target.needed,
+        updatedAt: now,
+      });
+    }
+
+    transaction.update(attemptRef, {
+      status: "free",
+      paidAt: now,
+      stockReserved: true,
+      updatedAt: now,
+    });
+
+    return {
+      idempotent: false,
+      commandeId,
+      numeroCommande: String(attempt.numeroCommande || ""),
+    };
+  });
+}
+
 async function attachInvoiceToOrder({ commandeId, invoiceStripeId, invoicePdfUrl = null, invoiceHostedUrl = null, invoiceStatus = null }) {
   const id = requiredText(String(commandeId || ""), "Commande");
   const ref = db.collection("commandes").doc(id);
@@ -321,5 +741,6 @@ module.exports = {
   buildOrderData,
   createPendingPaymentAttempt,
   finalizePaidOrder,
+  finalizeFreeOrder,
   attachInvoiceToOrder,
 };

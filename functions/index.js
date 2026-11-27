@@ -1,6 +1,7 @@
 const admin = require("firebase-admin");
 const { getFirestore } = require("firebase-admin/firestore");
 const { onRequest } = require("firebase-functions/v2/https");
+const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { defineSecret } = require("firebase-functions/params");
 
 const STRIPE_SECRET_KEY = defineSecret("STRIPE_SECRET_KEY");
@@ -13,9 +14,12 @@ if (!admin.apps.length) admin.initializeApp();
 const db = getFirestore();
 const { getFormules, getProduits, getDessertsConfigurables, getCommandesConfig } = require("./catalog");
 const { createPayment, CreatePaymentError } = require("./createPayment");
-const { createInvoiceCheckoutSession, createQuoteCheckoutSession, getCheckoutStatus, handleStripeWebhook } = require("./stripe");
+const { createInvoiceCheckoutSession, createQuoteCheckoutSession, getCheckoutStatus, handleStripeWebhook, retryPendingStripeInvoiceEmails } = require("./stripe");
 const { refundPayment, deleteOrder } = require("./adminFinance");
 const { submitDemande } = require("./demandes");
+const { createPromotionCampaign, listPromotionCampaigns, listPromotionCodes, setPromotionCampaignStatus, deletePromotionCampaign, previewPromotionCode } = require("./promotionAdmin");
+const { validateCartIntent } = require("./validation");
+const { calculateValidatedOrder } = require("./pricing");
 
 async function requireAuthenticatedUser(req) {
   const header = req.get("authorization") || "";
@@ -375,7 +379,21 @@ const getPaymentStatusHttp = onRequest({ region: "europe-west9", cors: true, sec
 const stripeWebhook = onRequest({ region: "europe-west9", cors: false, secrets: [STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, RESEND_API_KEY, RESEND_FROM_EMAIL, SITE_URL] }, async (req, res) => {
   if (req.method !== "POST") { res.set("Allow", "POST"); return res.status(405).send("Method Not Allowed"); }
   try { const signature = req.get("stripe-signature"); if (!req.rawBody) return res.status(400).json({ ok: false, code: "RAW_BODY_REQUIRED", message: "Corps brut Stripe indisponible." }); return res.status(200).json(await handleStripeWebhook(req.rawBody, signature)); }
-  catch (error) { console.error("Erreur webhook Stripe :", error); return res.status(400).json({ ok: false, code: "STRIPE_WEBHOOK_ERROR", message: "Webhook Stripe invalide ou impossible à traiter." }); }
+  catch (error) {
+    console.error("Erreur webhook Stripe :", error);
+    const invalidSignature = error?.code === "STRIPE_WEBHOOK_INVALID_SIGNATURE";
+    const busy = error?.code === "STRIPE_WEBHOOK_BUSY";
+    const status = invalidSignature ? 400 : busy ? 503 : 500;
+    const code = invalidSignature ? "STRIPE_WEBHOOK_INVALID_SIGNATURE"
+      : busy ? "STRIPE_WEBHOOK_BUSY" : "STRIPE_WEBHOOK_ERROR";
+    return res.status(status).json({
+      ok: false,
+      code,
+      message: invalidSignature ? "Signature Stripe invalide."
+        : busy ? "Événement Stripe déjà en cours de traitement ; réessai nécessaire."
+        : "Une erreur interne empêche le traitement du webhook Stripe."
+    });
+  }
 });
 
 function projectCatalogueItem(item, { product = false } = {}) { const projected = { id: item?.id, nom: item?.nom, prix: item?.prix, ordre: item?.ordre, actif: item?.actif, stockDisponible: item?.stockDisponible, description: item?.description, photo: item?.photo, composition: item?.composition, produitsAutorises: item?.produitsAutorises, categorieFormule: item?.categorieFormule, typeOffre: item?.typeOffre, formats: item?.formats, bloquee: item?.bloquee === true }; if (product) { projected.categorie = item?.categorie; projected.categorieOffre = item?.categorieOffre; projected.typeProduit = item?.typeProduit; projected.baseIds = item?.baseIds; projected.categorieIngredientId = item?.categorieIngredientId; } return projected; }
@@ -398,4 +416,100 @@ const getCatalogue = onRequest({ region: "europe-west9", cors: true }, async (re
   }
   catch (error) { console.error("Erreur de lecture du catalogue public :", error); return res.status(500).json({ ok: false, code: "INTERNAL_ERROR", message: "Le catalogue ne peut pas être chargé pour le moment." }); }
 });
-module.exports = { getFormules, getProduits, getDessertsConfigurables, getCommandesConfig, createPayment: createPaymentHttp, createInvoicePayment: createInvoicePaymentHttp, sendQuoteEmail: sendQuoteEmailHttp, sendInvoiceEmail: sendInvoiceEmailHttp, sendInvoicePaymentLink: sendInvoicePaymentLinkHttp, getPaymentStatus: getPaymentStatusHttp, stripeWebhook, getCatalogue, submitDemande, refundPayment, deleteOrder };
+
+const previewPromotionCodeHttp = onRequest({ region: "europe-west9", cors: true }, async (req, res) => {
+  if (req.method !== "POST") {
+    res.set("Allow", "POST");
+    return res.status(405).json({ ok: false, code: "METHOD_NOT_ALLOWED", message: "Méthode non autorisée." });
+  }
+
+  try {
+    const validatedCart = await validateCartIntent(
+      { lignes: req.body?.lignes },
+      { getFormules, getProduits, getDessertsConfigurables }
+    );
+    const pricing = calculateValidatedOrder(validatedCart, { modeReception: "retrait" });
+    const preview = await previewPromotionCode(
+      req.body?.codePromotionnel,
+      pricing.sousTotalCentimes
+    );
+    return res.status(200).json({ ok: true, ...preview });
+  } catch (error) {
+    return res.status(error.status || 400).json({
+      ok: false,
+      code: error.code || "PROMOTION_ERROR",
+      message: error.message || "Vérification du code impossible."
+    });
+  }
+});
+
+const createPromotionCampaignHttp = onRequest({ region: "europe-west9", cors: true }, async (req, res) => {
+  if (req.method !== "POST") return res.status(405).json({ ok: false, message: "Méthode non autorisée." });
+  try {
+    await requireAuthenticatedUser(req);
+    const result = await createPromotionCampaign(req.body || {});
+    return res.status(201).json({ ok: true, ...result });
+  } catch (error) {
+    console.error("Erreur création campagne promotionnelle :", error);
+    return res.status(error.status || 400).json({ ok: false, code: error.code || "PROMOTION_ERROR", message: error.message || "Création impossible." });
+  }
+});
+
+const listPromotionCampaignsHttp = onRequest({ region: "europe-west9", cors: true }, async (req, res) => {
+  if (req.method !== "GET") return res.status(405).json({ ok: false, message: "Méthode non autorisée." });
+  try {
+    await requireAuthenticatedUser(req);
+    return res.status(200).json({ ok: true, campaigns: await listPromotionCampaigns() });
+  } catch (error) {
+    console.error("Erreur lecture campagnes promotionnelles :", error);
+    return res.status(error.status || 400).json({ ok: false, message: error.message || "Lecture impossible." });
+  }
+});
+
+const setPromotionCampaignStatusHttp = onRequest({ region: "europe-west9", cors: true }, async (req, res) => {
+  if (req.method !== "PATCH") return res.status(405).json({ ok: false, message: "Méthode non autorisée." });
+  try {
+    await requireAuthenticatedUser(req);
+    const result = await setPromotionCampaignStatus(req.body?.campaignId, req.body?.active);
+    return res.status(200).json({ ok: true, ...result });
+  } catch (error) {
+    console.error("Erreur statut campagne promotionnelle :", error);
+    return res.status(error.status || 400).json({ ok: false, message: error.message || "Modification impossible." });
+  }
+});
+
+const listPromotionCodesHttp = onRequest({ region: "europe-west9", cors: true }, async (req, res) => {
+  if (req.method !== "GET") return res.status(405).json({ ok: false, message: "Méthode non autorisée." });
+  try {
+    await requireAuthenticatedUser(req);
+    const result = await listPromotionCodes(req.query?.campaignId);
+    return res.status(200).json({ ok: true, ...result });
+  } catch (error) {
+    console.error("Erreur lecture codes promotionnels :", error);
+    return res.status(error.status || 400).json({ ok: false, code: error.code || "PROMOTION_ERROR", message: error.message || "Lecture impossible." });
+  }
+});
+
+const deletePromotionCampaignHttp = onRequest({ region: "europe-west9", cors: true }, async (req, res) => {
+  if (req.method !== "DELETE") return res.status(405).json({ ok: false, message: "Méthode non autorisée." });
+  try {
+    await requireAuthenticatedUser(req);
+    const result = await deletePromotionCampaign(req.body?.campaignId);
+    return res.status(200).json({ ok: true, ...result });
+  } catch (error) {
+    console.error("Erreur suppression campagne promotionnelle :", error);
+    return res.status(error.status || 400).json({ ok: false, code: error.code || "PROMOTION_ERROR", message: error.message || "Suppression impossible." });
+  }
+});
+
+
+const retryStripeInvoiceEmails = onSchedule({
+  region: "europe-west9",
+  schedule: "every 15 minutes",
+  timeZone: "Europe/Paris",
+  secrets: [STRIPE_SECRET_KEY, RESEND_API_KEY, RESEND_FROM_EMAIL]
+}, async () => {
+  await retryPendingStripeInvoiceEmails();
+});
+
+module.exports = { retryStripeInvoiceEmails, previewPromotionCode: previewPromotionCodeHttp, createPromotionCampaign: createPromotionCampaignHttp, listPromotionCampaigns: listPromotionCampaignsHttp, listPromotionCodes: listPromotionCodesHttp, setPromotionCampaignStatus: setPromotionCampaignStatusHttp, deletePromotionCampaign: deletePromotionCampaignHttp, getFormules, getProduits, getDessertsConfigurables, getCommandesConfig, createPayment: createPaymentHttp, createInvoicePayment: createInvoicePaymentHttp, sendQuoteEmail: sendQuoteEmailHttp, sendInvoiceEmail: sendInvoiceEmailHttp, sendInvoicePaymentLink: sendInvoicePaymentLinkHttp, getPaymentStatus: getPaymentStatusHttp, stripeWebhook, getCatalogue, submitDemande, refundPayment, deleteOrder };

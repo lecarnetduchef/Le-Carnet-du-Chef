@@ -38,7 +38,8 @@
 <aside class="checkout-card summary-card">
 <p class="eyebrow">Votre commande</p>
 <div id="order-cart-preview"><h2>Récapitulatif</h2><div id="order-cart-lines" class="order-cart-preview"></div><div id="order-cart-total" class="order-cart-total"><span>Total</span><span>0,00 €</span></div></div>
-<div id="final-summary" hidden><h2>Récapitulatif</h2><div id="summary-lines"></div><div id="summary-meta" class="summary-meta"></div><div id="summary-total" class="summary-total"></div><p class="provisional-total">Le montant affiché avant validation est indicatif. Le prix, les frais de livraison et le total définitifs sont recalculés côté serveur.</p><p id="checkout-summary-error" class="notice error" role="alert" hidden></p><div class="checkout-actions"><button type="button" id="back-to-checkout-button" class="btn btn-secondary">Modifier mes informations</button><button type="button" id="final-validation-button" class="btn btn-primary">Valider ma commande</button></div><p class="checkout-help">La validation prépare votre paiement sécurisé Stripe. Votre commande ne sera confirmée qu’après paiement.</p></div>
+<div id="final-summary" hidden><h2>Récapitulatif</h2><div id="summary-lines"></div><div id="summary-meta" class="summary-meta"></div><div id="summary-total" class="summary-total"></div>
+<p class="provisional-total">Le montant affiché avant validation est indicatif. Le prix, les frais de livraison et le total définitifs sont recalculés côté serveur.</p><p id="checkout-summary-error" class="notice error" role="alert" hidden></p><div class="checkout-actions"><button type="button" id="back-to-checkout-button" class="btn btn-secondary">Modifier mes informations</button><button type="button" id="final-validation-button" class="btn btn-primary">Valider ma commande</button></div><p class="checkout-help">La validation prépare votre paiement sécurisé Stripe. Votre commande ne sera confirmée qu’après paiement.</p></div>
 </aside>
 </div></div></main>
 <footer class="site-footer"><div class="container"><div class="footer-bottom"><span>© 2026 Le Carnet du Chef — Tous droits réservés.</span><span><a href="mentions-legales.html">Mentions légales</a> · <a href="politique-confidentialite.html">Politique de confidentialité</a></div></div></footer>
@@ -476,7 +477,7 @@
         citySelect.required = isDelivery;
         deliveryFeeNotice.hidden = !isDelivery;
         if (isDelivery) {
-          deliveryFeeNotice.textContent = "Frais de livraison : 1,50 € jusqu’à 5 km, puis 2,00 € au-delà de 5 km. Le montant applicable est confirmé lors de la validation de la commande.";
+          deliveryFeeNotice.textContent = "Frais de livraison à partir de 2,50 €. Le montant exact dépend de la distance et sera confirmé lors de la validation de la commande.";
         } else {
           addressInput.value = "";
           postalInput.value = "";
@@ -535,7 +536,37 @@
           item.append(left, price);
           orderCartLines.appendChild(item);
         });
-        orderCartTotal.querySelector("span:last-child").textContent = euro.format(total);
+        const promotionPreview = getMatchingPromotionPreview(cart);
+        const reduction = promotionPreview
+          ? Math.min(total, Number(promotionPreview.reductionCentimes) / 100)
+          : 0;
+
+        orderCartTotal.parentElement
+          .querySelectorAll("[data-promotion-preview-row]")
+          .forEach(row => row.remove());
+
+        if (promotionPreview && reduction > 0) {
+          const addPreviewRow = (label, amount) => {
+            const row = document.createElement("div");
+            row.className = "order-cart-total";
+            row.dataset.promotionPreviewRow = "true";
+            const left = document.createElement("span");
+            left.textContent = label;
+            const right = document.createElement("span");
+            right.textContent = euro.format(amount);
+            row.append(left, right);
+            orderCartTotal.before(row);
+          };
+
+          addPreviewRow("Sous-total", total);
+          addPreviewRow(`Code promo ${promotionPreview.code}`, -reduction);
+          orderCartTotal.querySelector("span:first-child").textContent = "Total après remise";
+        } else {
+          orderCartTotal.querySelector("span:first-child").textContent = "Total";
+        }
+
+        orderCartTotal.querySelector("span:last-child").textContent =
+          euro.format(Math.max(0, total - reduction));
       }
 
       function validateCart(cart) {
@@ -682,6 +713,59 @@
         return "";
       }
 
+      function getMatchingPromotionPreview(cart) {
+        try {
+          const code = localStorage.getItem("cdc-code-promo-v1") || "";
+          const preview = JSON.parse(localStorage.getItem("cdc-promo-preview-v1") || "null");
+          if (!code || !preview || preview.code !== code) return null;
+
+          const lines = cart.lines.map((line) => {
+            const type = String(line.type || "formule").toLowerCase();
+            if (["petit-dejeuner", "brunch", "box", "fromages"].includes(type)) {
+              return {
+                type,
+                formuleId: String(line.formuleId || ""),
+                formatId: String(line.formatId || ""),
+                quantite: Number(line.quantite),
+                composants: (line.composants || []).map((component) => ({
+                  produitId: String(component.produitId || ""),
+                  produitNom: String(component.produitNom || component.elementNom || ""),
+                  quantiteParFormat: Number(component.quantiteParFormat)
+                }))
+              };
+            }
+            return {
+              type: String(line.type || "formule"),
+              formuleId: String(line.formuleId || ""),
+              produitId: String(line.produitId || ""),
+              categorie: String(line.categorie || ""),
+              quantite: Number(line.quantite),
+              composants: (line.composants || []).map((component) => ({
+                produitId: String(component.produitId || ""),
+                categorie: String(component.categorie || "")
+              }))
+            };
+          });
+
+          const reduction = Number(preview.reductionCentimes);
+          const apresRemise = Number(preview.sousTotalApresRemiseCentimes);
+          if (!Number.isFinite(reduction) || reduction <= 0 ||
+              !Number.isFinite(apresRemise) || apresRemise < 0) return null;
+
+          const totalPanierCentimes = Math.round(
+            cart.lines.reduce((sum, line) =>
+              sum + (Number(line.prixUnitaire) || 0) * (Number(line.quantite) || 0), 0
+            ) * 100
+          );
+
+          if (Math.abs(totalPanierCentimes - reduction - apresRemise) > 1) return null;
+
+          return { code, reductionCentimes: reduction, sousTotalApresRemiseCentimes: apresRemise };
+        } catch {
+          return null;
+        }
+      }
+
       function renderSummary() {
         const cart = getCartSnapshot();
         summaryLines.innerHTML = "";
@@ -722,8 +806,12 @@
         });
 
         const mode = form.querySelector('input[name="modeReception"]:checked')?.value;
-        const deliveryFee = mode === "livraison" ? MIN_DELIVERY_FEE : 0;
-        const total = subtotal + deliveryFee;
+        const promotionPreview = getMatchingPromotionPreview(cart);
+        const reduction = promotionPreview
+          ? Math.min(subtotal, promotionPreview.reductionCentimes / 100)
+          : 0;
+        const deliveryFee = mode === "livraison" ? 2.5 : 0;
+        const total = Math.max(0, subtotal - reduction) + deliveryFee;
         const values = [
           ["Client", `${form.prenom.value.trim()} ${form.nom.value.trim()}`],
           ["Téléphone", form.telephone.value.trim()],
@@ -757,13 +845,25 @@
 
         summaryTotal.innerHTML = "";
         const subtotalRow = document.createElement("div");
-        subtotalRow.innerHTML = `<span>Sous-total indicatif</span><span>${euro.format(subtotal)}</span>`;
+        subtotalRow.innerHTML = `<span>Sous-total</span><span>${euro.format(subtotal)}</span>`;
+        summaryTotal.appendChild(subtotalRow);
+
+        if (promotionPreview && reduction > 0) {
+          const promoRow = document.createElement("div");
+          promoRow.innerHTML = `<span>Code promo ${promotionPreview.code}</span><span>− ${euro.format(reduction)}</span>`;
+          summaryTotal.appendChild(promoRow);
+        }
+
+        const afterDiscountRow = document.createElement("div");
+        afterDiscountRow.innerHTML = `<span>Sous-total après remise</span><span>${euro.format(Math.max(0, subtotal - reduction))}</span>`;
+        summaryTotal.appendChild(afterDiscountRow);
+
         const feeRow = document.createElement("div");
-        feeRow.innerHTML = `<span>Frais de livraison indicatifs</span><span>${euro.format(deliveryFee)}</span>`;
+        feeRow.innerHTML = `<span>Frais de livraison indicatifs</span><span>${euro.format(deliveryFee)}${mode === "livraison" ? " (à partir de)" : ""}</span>`;
         const totalRow = document.createElement("div");
         totalRow.className = "grand-total";
         totalRow.innerHTML = `<span>Total indicatif</span><span>${euro.format(total)}</span>`;
-        summaryTotal.append(subtotalRow, feeRow, totalRow);
+        summaryTotal.append(feeRow, totalRow);
 
         if (form.precisions.value.trim() || form.allergies.value.trim()) {
           const extra = document.createElement("div");
@@ -829,12 +929,21 @@
             ville: citySelect.value.trim()
           } : {}),
           precisions: form.precisions.value.trim(),
-          allergies: form.allergies.value.trim()
+          allergies: form.allergies.value.trim(),
+    codePromotionnel: localStorage.getItem("cdc-code-promo-v1") || ""
         };
       }
 
       function showServerError(error) {
         const messages = {
+          PROMO_NOT_FOUND: "Ce code promotionnel n'existe pas.",
+          PROMO_MINIMUM_NOT_REACHED: "Le montant minimum de commande requis n'est pas atteint.",
+          PROMO_INACTIVE: "Ce code promotionnel est désactivé.",
+          PROMO_NOT_STARTED: "Ce code promotionnel n'est pas encore valable.",
+          PROMO_EXPIRED: "Ce code promotionnel a expiré.",
+          PROMO_LIMIT_REACHED: "La limite d'utilisation de ce code ou de cette campagne est atteinte.",
+          PROMO_RESERVATION_CONFLICT: "Une autre réservation promotionnelle est déjà associée à cette tentative.",
+          PROMO_RESERVATION_NOT_ACTIVE: "La réservation promotionnelle n'est plus active.",
           INVALID_REQUEST_ID: "La demande de commande est invalide. Veuillez réessayer.",
           INVALID_REQUEST_FINGERPRINT: "La demande de commande ne peut pas être sécurisée. Veuillez réessayer.",
           REQUEST_ID_REUSED: "Cette demande est déjà associée à une autre intention de commande.",

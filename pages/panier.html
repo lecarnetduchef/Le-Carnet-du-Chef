@@ -64,13 +64,26 @@
 </header>
 
 <main id="contenu">
-  <section class="catalogue-home cart-page"><div class="container cart-page-inner"><p class="eyebrow">Votre panier</p><h1>Mon panier</h1><p class="muted">Vérifiez vos articles avant de passer au paiement.</p><div class="cart-page-card"><div id="full-cart-lines" class="cart-lines"></div><p id="full-cart-empty" class="cart-note">Votre panier est vide.</p><div class="cart-total"><span>Total</span><span id="full-cart-total">0,00 €</span></div><div style="display:flex;gap:.75rem;flex-wrap:wrap;margin-top:1rem"><a href="commande.html" class="btn btn-secondary">Continuer mes achats</a><button id="full-cart-pay" class="btn btn-primary" type="button" disabled>Payer ma commande</button></div><p class="cart-note">Les informations de commande seront demandées à l'étape suivante.</p></div></div></section>
+  <section class="catalogue-home cart-page"><div class="container cart-page-inner"><p class="eyebrow">Votre panier</p><h1>Mon panier</h1><p class="muted">Vérifiez vos articles avant de passer au paiement.</p><div class="cart-page-card"><div id="full-cart-lines" class="cart-lines"></div><p id="full-cart-empty" class="cart-note">Votre panier est vide.</p><div class="cart-total"><span>Total</span><span id="full-cart-total">0,00 €</span></div><div class="promotion-code-field" style="margin-top:1.25rem">
+  <label for="cart-promotion-code">Code promotionnel</label>
+  <div style="display:flex;gap:.5rem;flex-wrap:wrap">
+    <input type="text" id="cart-promotion-code" maxlength="40" autocomplete="off" placeholder="Saisissez votre code promo" style="flex:1;min-width:180px">
+    <button type="button" id="cart-promotion-verify" class="btn btn-secondary">Vérifier</button>
+  </div>
+  <p id="cart-promotion-feedback" class="cart-note" role="status" aria-live="polite"></p>
+  <div id="cart-promotion-result" hidden>
+    <p>Remise : <strong id="cart-promotion-discount"></strong></p>
+    <p>Sous-total après remise : <strong id="cart-promotion-total"></strong></p>
+    <p class="cart-note">Hors frais de livraison éventuels, calculés à l’étape suivante.</p>
+  </div>
+</div><div style="display:flex;gap:.75rem;flex-wrap:wrap;margin-top:1rem"><a href="commande.html" class="btn btn-secondary">Continuer mes achats</a><button id="full-cart-pay" class="btn btn-primary" type="button" disabled>Payer ma commande</button></div><p class="cart-note">Les informations de commande seront demandées à l'étape suivante.</p></div></div></section>
 </main>
 <footer class="site-footer"><div class="container"><div class="footer-bottom"><span>© 2026 Le Carnet du Chef — Tous droits réservés.</span><span><a href="mentions-legales.html">Mentions légales</a> · <a href="politique-confidentialite.html">Politique de confidentialité</a></span></div></div></footer>
 
 <script src="../js/config.js"></script>
 <script src="../js/script.js"></script>
 <script type="module" src="../js/panier.js?v=20260925"></script>
+<script type="module" src="../js/panier-promotion.js?v=20261127"></script>
 <script type="module" src="../js/catalogue.js?v=20260922"></script>
 </body>
 </html>

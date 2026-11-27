@@ -4,7 +4,8 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     function admin() {
-      return request.auth != null;
+      return request.auth != null
+        && request.auth.token.admin == true;
     }
 
     match /demandes/{demandeId} {

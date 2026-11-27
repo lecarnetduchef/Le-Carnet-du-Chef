@@ -66,6 +66,7 @@ function buildPaymentIntentPayload(input) {
       email: normalizeText(input?.client?.email),
     },
     modeReception,
+    codePromotionnel: normalizeText(input?.codePromotionnel).toUpperCase(),
     date: normalizeText(input?.date),
     creneau: normalizeText(input?.creneau),
     ...(isDelivery

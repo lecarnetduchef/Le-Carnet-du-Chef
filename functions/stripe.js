@@ -1,6 +1,8 @@
 const Stripe = require("stripe");
+const crypto = require("crypto");
 const { getFirestore, Timestamp } = require("firebase-admin/firestore");
 const { validateRequestId } = require("./idempotency");
+const { handleExpiredCheckoutReservation } = require("./promotionAdmin");
 const { finalizePaidOrder, OrderCreationError, attachInvoiceToOrder } = require("./order");
 
 const db = getFirestore();
@@ -39,14 +41,49 @@ async function createCheckoutSession({ requestId, paymentAttempt }) {
 
   const order = attempt.orderData;
   const lines = Array.isArray(order.lignes) ? order.lignes : [];
-  const lineItems = lines.map((line) => ({
-    price_data: {
-      currency: "eur",
-      product_data: { name: String(line.type === "produit" ? line.produitNom || "Produit" : line.formuleNom || "Formule") },
-      unit_amount: Number(line.prixUnitaireCentimes)
-    },
-    quantity: Number(line.quantite)
-  }));
+  const reductionCentimes = Number(order.montants?.reductionCentimes || 0);
+  const sousTotalCentimes = Number(order.montants?.sousTotalCentimes || 0);
+
+  if (!Number.isSafeInteger(reductionCentimes) || reductionCentimes < 0
+      || !Number.isSafeInteger(sousTotalCentimes) || sousTotalCentimes < reductionCentimes) {
+    throw new Error("Montants de remise invalides pour Stripe.");
+  }
+
+  const lineTotals = lines.map((line) => {
+    const total = Number(line.prixUnitaireCentimes) * Number(line.quantite);
+    if (!Number.isSafeInteger(total) || total < 0) throw new Error("Ligne de commande invalide pour Stripe.");
+    return total;
+  });
+
+  const calculatedSubtotal = lineTotals.reduce((sum, total) => sum + total, 0);
+  if (calculatedSubtotal !== sousTotalCentimes) throw new Error("Sous-total incohérent pour Stripe.");
+
+  const allocations = lineTotals.map((total, index) => {
+    const exact = sousTotalCentimes > 0 ? reductionCentimes * total / sousTotalCentimes : 0;
+    return { index, reduction: Math.floor(exact), remainder: exact - Math.floor(exact) };
+  });
+
+  let remaining = reductionCentimes - allocations.reduce((sum, item) => sum + item.reduction, 0);
+  allocations.sort((a, b) => b.remainder - a.remainder || a.index - b.index);
+  for (let i = 0; i < remaining; i++) allocations[i].reduction++;
+  allocations.sort((a, b) => a.index - b.index);
+
+  const lineItems = lines.map((line, index) => {
+    const originalTotal = lineTotals[index];
+    const discountedTotal = originalTotal - allocations[index].reduction;
+    if (discountedTotal < 0) throw new Error("Remise supérieure au montant de la ligne.");
+
+    return {
+      price_data: {
+        currency: "eur",
+        product_data: {
+          name: String(line.type === "produit" ? line.produitNom || "Produit" : line.formuleNom || "Formule")
+        },
+        unit_amount: discountedTotal
+      },
+      quantity: 1
+    };
+  }).filter(item => item.price_data.unit_amount > 0);
 
   if (Number(order.montants?.fraisLivraisonCentimes || 0) > 0) {
     lineItems.push({
@@ -424,63 +461,91 @@ async function sendInvoiceEmail({ devisId, invoice }) {
   return { sent: true, emailId: body?.id || null };
 }
 
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;",
+    '"': "&quot;", "'": "&#39;",
+  })[character]);
+}
+
 async function sendNewOrderNotificationEmail({ commandeId, numeroCommande }) {
-  try {
-    const orderSnap = await db.collection("commandes").doc(commandeId).get();
-    if (!orderSnap.exists) {
-      console.error("Notification nouvelle commande : commande introuvable", commandeId);
-      return;
-    }
+  const validCommandeId = requiredText(String(commandeId || ""), "Identifiant de commande");
+  const orderRef = db.collection("commandes").doc(validCommandeId);
+  const orderSnap = await orderRef.get();
 
-    const order = orderSnap.data() || {};
-    const client = order.client || {};
-    const montants = order.montants || {};
-    const lignes = Array.isArray(order.lignes) ? order.lignes : [];
-
-    const linesHtml = lignes.map((line) => {
-      const nom = String(line.formuleNom || line.nom || "Article");
-      const quantite = Number(line.quantite || 0);
-      return `<li>${nom} × ${quantite}</li>`;
-    }).join("");
-
-    const { apiKey, from } = emailConfig();
-
-    const response = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        from,
-        to: ["lecarnetduchef@gmail.com"],
-        subject: `🔔 Nouvelle commande ${String(numeroCommande || commandeId)}`,
-        html: `
-          <h2>Nouvelle commande reçue</h2>
-          <p><strong>Commande :</strong> ${String(numeroCommande || commandeId)}</p>
-          <p><strong>Client :</strong> ${String(client.prenom || "")} ${String(client.nom || "")}</p>
-          <p><strong>Email :</strong> ${String(client.email || "")}</p>
-          <p><strong>Téléphone :</strong> ${String(client.telephone || "")}</p>
-          <p><strong>Mode de réception :</strong> ${String(order.modeReception || "")}</p>
-          <p><strong>Date :</strong> ${String(order.dateCommande || "")}</p>
-          <p><strong>Créneau :</strong> ${String(order.creneau || "")}</p>
-          <p><strong>Total :</strong> ${(Number(montants.totalCentimes || 0) / 100).toFixed(2).replace(".", ",")} €</p>
-          <h3>Articles</h3>
-          <ul>${linesHtml || "<li>Aucun article</li>"}</ul>
-          <p><a href="${SITE_URL}/admin/">Ouvrir l'administration</a></p>
-        `
-      })
-    });
-
-    if (!response.ok) {
-      const body = await response.text();
-      throw new Error(`Resend ${response.status}: ${body}`);
-    }
-
-    console.log("Notification nouvelle commande envoyée", commandeId);
-  } catch (error) {
-    console.error("Échec notification nouvelle commande :", error);
+  if (!orderSnap.exists) {
+    throw new Error(`Notification nouvelle commande : commande introuvable (${validCommandeId}).`);
   }
+
+  const order = orderSnap.data() || {};
+  if (order.notifications?.commandeAdmin?.status === "sent") {
+    return {
+      sent: true,
+      idempotent: true,
+      emailId: order.notifications.commandeAdmin.messageId || null,
+    };
+  }
+
+  const client = order.client || {};
+  const montants = order.montants || {};
+  const lignes = Array.isArray(order.lignes) ? order.lignes : [];
+  const linesHtml = lignes.map((line) => {
+    const nom = escapeHtml(line.formuleNom || line.nom || "Article");
+    const quantite = escapeHtml(Number(line.quantite || 0));
+    return `<li>${nom} × ${quantite}</li>`;
+  }).join("");
+
+  const numero = String(numeroCommande || order.numeroCommande || validCommandeId);
+  const { apiKey, from } = emailConfig();
+
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+      "Idempotency-Key": `commande-admin/${validCommandeId}`,
+    },
+    body: JSON.stringify({
+      from,
+      to: ["lecarnetduchef@gmail.com"],
+      subject: `🔔 Nouvelle commande ${numero}`,
+      html: `
+        <h2>Nouvelle commande reçue</h2>
+        <p><strong>Commande :</strong> ${escapeHtml(numero)}</p>
+        <p><strong>Client :</strong> ${escapeHtml(client.prenom || "")} ${escapeHtml(client.nom || "")}</p>
+        <p><strong>Email :</strong> ${escapeHtml(client.email || "")}</p>
+        <p><strong>Téléphone :</strong> ${escapeHtml(client.telephone || "")}</p>
+        <p><strong>Mode de réception :</strong> ${escapeHtml(order.modeReception || "")}</p>
+        <p><strong>Date :</strong> ${escapeHtml(order.dateCommande || "")}</p>
+        <p><strong>Créneau :</strong> ${escapeHtml(order.creneau || "")}</p>
+        <p><strong>Total :</strong> ${(Number(montants.totalCentimes || 0) / 100).toFixed(2).replace(".", ",")} €</p>
+        <h3>Articles</h3>
+        <ul>${linesHtml || "<li>Aucun article</li>"}</ul>
+        <p><a href="${SITE_URL}/admin/">Ouvrir l'administration</a></p>
+      `,
+    }),
+  });
+
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(`Resend ${response.status}: ${body}`);
+  }
+
+  const responseBody = await response.json();
+  await orderRef.set({
+    notifications: {
+      commandeAdmin: {
+        status: "sent",
+        messageId: responseBody?.id || null,
+        sentAt: Timestamp.now(),
+        recipient: "lecarnetduchef@gmail.com",
+      },
+    },
+    updatedAt: Timestamp.now(),
+  }, { merge: true });
+
+  console.log("Notification nouvelle commande envoyée", validCommandeId);
+  return { sent: true, emailId: responseBody?.id || null };
 }
 
 async function sendPaymentReceivedNotificationEmail({ factureId, facture }) {
@@ -575,12 +640,10 @@ async function handleCheckoutCompleted(session) {
   }
   const paiementId = await upsertStripePayment({ session, transactionId, status: "paye" });
 
-  if (!result.idempotent) {
-    await sendNewOrderNotificationEmail({
-      commandeId: result.commandeId,
-      numeroCommande: result.numeroCommande
-    });
-  }
+  await sendNewOrderNotificationEmail({
+    commandeId: result.commandeId,
+    numeroCommande: result.numeroCommande
+  });
   let facture = null;
 
   if (session.invoice) {
@@ -638,9 +701,13 @@ async function handlePaymentFailure(paymentIntent) {
 async function handleCheckoutExpired(session) {
   const requestId = session.metadata?.requestId || session.client_reference_id;
   if (!requestId) return { handled: false };
+
   const validRequestId = validateRequestId(requestId);
-  await db.collection("paymentAttempts").doc(validRequestId).set({ status: "expired", expiredAt: Timestamp.now(), stripeCheckoutSessionId: session.id, updatedAt: Timestamp.now() }, { merge: true });
-  return { handled: true, requestId: validRequestId };
+
+  return handleExpiredCheckoutReservation({
+    requestId: validRequestId,
+    stripeCheckoutSessionId: session.id,
+  });
 }
 
 async function handleInvoicePaid(invoice) {
@@ -734,6 +801,91 @@ async function handleInvoicePaid(invoice) {
   };
 }
 
+
+async function retryPendingStripeInvoiceEmails() {
+  const snapshot = await db.collection("factures")
+    .where("provider", "==", "stripe")
+    .get();
+
+  const pendingInvoices = snapshot.docs.filter((document) =>
+    document.data()?.statut === "payee"
+  );
+
+  const result = { scanned: pendingInvoices.length, sent: 0, skipped: 0, failed: 0 };
+
+  for (const document of pendingInvoices) {
+    const data = document.data() || {};
+
+    if (data.email?.status === "sent" || !data.stripeInvoiceId
+        || !["commande", "devis"].includes(data.type)) {
+      result.skipped++;
+      continue;
+    }
+
+    try {
+      const invoice = await getStripe().invoices.retrieve(String(data.stripeInvoiceId));
+
+      if (!invoice || invoice.status !== "paid" || !invoice.invoice_pdf) {
+        result.skipped++;
+        continue;
+      }
+
+      if (data.type === "commande") {
+        const commandeId = String(data.commandeId || invoice.metadata?.commandeId || "");
+        if (!commandeId) {
+          result.skipped++;
+          continue;
+        }
+
+        const facture = await upsertCommandeInvoiceFromStripe({
+          invoice,
+          commandeId,
+          paiementId: data.paiementId || null
+        });
+
+        if (!facture?.pdfUrl) {
+          result.skipped++;
+          continue;
+        }
+
+        await attachInvoiceToOrder({
+          commandeId,
+          invoiceStripeId: facture.invoiceId,
+          invoicePdfUrl: facture.pdfUrl,
+          invoiceHostedUrl: facture.hostedUrl,
+          invoiceStatus: facture.status
+        });
+
+        const sent = await sendCommandeInvoiceEmail({ commandeId, invoice: facture });
+        if (sent.sent && !sent.alreadySent) result.sent++;
+        else result.skipped++;
+      } else {
+        const devisId = String(data.devisId || invoice.metadata?.devisId || "");
+        if (!devisId) {
+          result.skipped++;
+          continue;
+        }
+
+        const facture = await upsertInvoiceFromStripe({ invoice, status: "payee" });
+        if (!facture?.pdfUrl) {
+          result.skipped++;
+          continue;
+        }
+
+        const sent = await sendInvoiceEmail({ devisId, invoice: facture });
+        if (sent.sent && !sent.alreadySent) result.sent++;
+        else result.skipped++;
+      }
+    } catch (error) {
+      result.failed++;
+      console.error(`Échec de reprise de la facture ${document.id} :`, error);
+    }
+  }
+
+  console.info("Reprise automatique des factures terminée :", result);
+  return result;
+}
+
 async function getCheckoutStatus(sessionId) {
   const id = requiredText(sessionId, "Session Stripe");
   const session = await getStripe().checkout.sessions.retrieve(id);
@@ -774,11 +926,58 @@ async function getCheckoutStatus(sessionId) {
 async function handleStripeWebhook(rawBody, signature) {
   const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
   if (!webhookSecret) throw new Error("STRIPE_WEBHOOK_SECRET est manquante.");
-  const event = getStripe().webhooks.constructEvent(rawBody, requiredText(signature, "Signature Stripe"), webhookSecret);
+  if (typeof signature !== "string" || !signature.trim()) {
+    const error = new Error("Signature Stripe manquante.");
+    error.code = "STRIPE_WEBHOOK_INVALID_SIGNATURE";
+    throw error;
+  }
+  let event;
+  try {
+    event = getStripe().webhooks.constructEvent(rawBody, signature, webhookSecret);
+  } catch (error) {
+    if (error?.type === "StripeSignatureVerificationError"
+        || error?.name === "StripeSignatureVerificationError") {
+      error.code = "STRIPE_WEBHOOK_INVALID_SIGNATURE";
+    }
+    throw error;
+  }
   const eventRef = db.collection("stripeWebhookEvents").doc(event.id);
-  const existing = await eventRef.get();
-  if (existing.exists && existing.data()?.status === "processed") return { received: true, eventId: event.id, handled: true, duplicate: true };
-  await eventRef.set({ type: event.type, status: "processing", receivedAt: Timestamp.now(), updatedAt: Timestamp.now() }, { merge: true });
+  const processingToken = crypto.randomUUID();
+  const claim = await db.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(eventRef);
+    const data = snapshot.exists ? snapshot.data() || {} : {};
+
+    if (data.status === "processed") return "duplicate";
+
+    const leaseUntil = data.processingLeaseUntil?.toMillis?.()
+      ?? (data.processingLeaseUntil instanceof Date ? data.processingLeaseUntil.getTime() : 0);
+
+    if (data.status === "processing" && leaseUntil > Date.now()) {
+      return "busy";
+    }
+
+    const now = Timestamp.now();
+    transaction.set(eventRef, {
+      type: event.type,
+      status: "processing",
+      processingToken,
+      processingLeaseUntil: new Date(Date.now() + 10 * 60 * 1000),
+      receivedAt: data.receivedAt || now,
+      updatedAt: now
+    }, { merge: true });
+
+    return "claimed";
+  });
+
+  if (claim === "duplicate") {
+    return { received: true, eventId: event.id, handled: true, duplicate: true };
+  }
+  if (claim === "busy") {
+    const error = new Error("Événement Stripe déjà en cours de traitement ; réessai nécessaire.");
+    error.code = "STRIPE_WEBHOOK_BUSY";
+    throw error;
+  }
+
   try {
     let result;
     if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") result = await handleCheckoutCompleted(event.data.object);
@@ -811,12 +1010,41 @@ async function handleStripeWebhook(rawBody, signature) {
       }
       result = { handled: true, type: "remboursement" };
     } else result = { handled: false, eventType: event.type };
-    await eventRef.set({ status: "processed", processedAt: Timestamp.now(), updatedAt: Timestamp.now(), result: result || null }, { merge: true });
+    await db.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(eventRef);
+      if (!snapshot.exists || snapshot.data()?.processingToken !== processingToken) {
+        throw new Error("Le verrou de traitement du webhook Stripe a changé.");
+      }
+      transaction.update(eventRef, {
+        status: "processed",
+        processedAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+        result: result || null,
+        processingToken: null,
+        processingLeaseUntil: null
+      });
+    });
     return { received: true, eventId: event.id, ...(result || {}) };
   } catch (error) {
-    await eventRef.set({ status: "failed", failedAt: Timestamp.now(), updatedAt: Timestamp.now(), error: String(error?.message || error) }, { merge: true });
+    try {
+      await db.runTransaction(async (transaction) => {
+        const snapshot = await transaction.get(eventRef);
+        if (snapshot.exists && snapshot.data()?.processingToken === processingToken) {
+          transaction.update(eventRef, {
+            status: "failed",
+            failedAt: Timestamp.now(),
+            updatedAt: Timestamp.now(),
+            error: String(error?.message || error),
+            processingToken: null,
+            processingLeaseUntil: null
+          });
+        }
+      });
+    } catch (markError) {
+      console.error("Impossible de mettre à jour l'état du webhook Stripe :", markError);
+    }
     throw error;
   }
 }
 
-module.exports = { createInvoiceCheckoutSession, createCheckoutSession, createQuoteCheckoutSession, getCheckoutStatus, handleStripeWebhook };
+module.exports = { createInvoiceCheckoutSession, createCheckoutSession, createQuoteCheckoutSession, getCheckoutStatus, handleStripeWebhook, sendNewOrderNotificationEmail, retryPendingStripeInvoiceEmails };

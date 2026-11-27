@@ -26,6 +26,7 @@
         <nav class="admin-nav">
           <button type="button" class="admin-nav-item active" data-admin-target="dashboard-section">⌂ <span>Tableau de bord</span></button>
           <button type="button" class="admin-nav-item" data-admin-target="orders-section">▣ <span>Commandes</span></button>
+          <button type="button" class="admin-nav-item" data-admin-target="promotions-section">🎟️ <span>Codes promo</span></button>
           <button type="button" class="admin-nav-item" data-admin-target="products-section" aria-expanded="true" aria-controls="admin-products-submenu">🍽️ <span>Produits / Menus</span></button>
           <div id="admin-products-submenu" class="admin-nav-submenu" role="group" aria-label="Produits / Menus">
             <a class="admin-nav-item admin-nav-subitem" href="formules.html?v=20260927">• <span>Formules</span></a>
@@ -39,6 +40,68 @@
       <div class="admin-main">
         <header class="admin-topbar"><div class="admin-topbar-title"><button id="admin-menu-toggle" class="admin-mobile-menu" type="button" aria-label="Ouvrir la navigation" aria-expanded="false">☰</button><div><p class="admin-eyebrow">ESPACE ADMIN</p><h1 id="admin-page-title">Tableau de bord</h1></div></div><div class="admin-user"><span>Connecté en tant que</span><strong id="user-email"></strong></div><button id="logout-btn" class="btn btn-secondary" type="button">🚪 Se déconnecter</button></header>
         <main class="admin-content">
+          <section id="promotions-section" class="admin-view" data-admin-view hidden>
+            <div class="admin-section-heading">
+              <div>
+                <p class="admin-eyebrow">FIDÉLISATION ET ÉVÉNEMENTS</p>
+                <h2>Codes promotionnels</h2>
+                <p>Créez des campagnes et générez des codes uniques pour vos gagnants.</p>
+              </div>
+            </div>
+            <div class="admin-panel">
+              <h3>Créer une campagne</h3>
+              <form id="promotion-campaign-form">
+                <div class="form-field">
+                  <label for="promotion-name">Nom de la campagne</label>
+                  <input id="promotion-name" name="nom" required maxlength="100" placeholder="Ex. Jeu concours de Noël">
+                </div>
+                <div class="form-field">
+                  <label for="promotion-type">Récompense</label>
+                  <select id="promotion-type" name="type" required>
+                    <option value="free_capped">Commande offerte avec plafond</option>
+                    <option value="free_uncapped">Commande entièrement offerte sans plafond</option>
+                    <option value="fixed">Remise d'un montant fixe</option>
+                    <option value="percentage">Remise en pourcentage</option>
+                  </select>
+                </div>
+                <div class="form-field" id="promotion-amount-field">
+                  <label for="promotion-amount" id="promotion-amount-label">Plafond de la commande (€)</label>
+                  <input id="promotion-amount" name="montant" type="number" min="0.01" step="0.01" value="50">
+                </div>
+                <div class="form-field">
+                  <label for="promotion-count">Nombre de codes à générer</label>
+                  <input id="promotion-count" name="nombreCodes" type="number" min="1" max="100" value="10" required>
+                </div>
+                <div class="form-field">
+                  <label for="promotion-campaign-uses">Nombre maximum d’utilisations pour toute la campagne</label>
+                  <input id="promotion-campaign-uses" name="utilisationMaxCampagne" type="number" min="1" max="100000" step="1" value="50" required>
+                </div>
+                <div class="form-field">
+                  <label for="promotion-prefix">Préfixe des codes</label>
+                  <input id="promotion-prefix" name="prefixe" value="CDC" minlength="2" maxlength="8" required>
+                </div>
+                <div class="form-field">
+                  <label for="promotion-uses">Utilisations maximum par code</label>
+                  <input id="promotion-uses" name="utilisationMaxParCode" type="number" min="1" value="1" required>
+                </div>
+                <div class="form-field">
+                  <label for="promotion-start">Date de début (facultative)</label>
+                  <input id="promotion-start" name="dateDebut" type="datetime-local">
+                </div>
+                <div class="form-field">
+                  <label for="promotion-end">Date de fin (facultative)</label>
+                  <input id="promotion-end" name="dateFin" type="datetime-local">
+                </div>
+                <button class="btn btn-primary" type="submit">Créer la campagne et générer les codes</button>
+                <div id="promotion-form-message" class="admin-alert" hidden></div>
+              </form>
+            </div>
+            <div class="admin-panel">
+              <h3>Campagnes existantes</h3>
+              <div id="promotion-campaigns-list">Chargement des campagnes…</div>
+            </div>
+          </section>
+
           <section id="dashboard-section" class="admin-view active" data-admin-view>
             <div class="lcc-dashboard-hero admin-section-heading">
               <div><p class="admin-eyebrow">COCKPIT ADMINISTRATEUR</p><h2 id="dashboard-greeting">Bonjour Chef 👋</h2><p id="dashboard-context-message">Voici l’état actuel de l’activité du Carnet du Chef.</p></div><div class="lcc-dashboard-live"><span class="lcc-live-dot"></span> Données Firestore en direct</div>
@@ -171,7 +234,8 @@
       </div>
     </div>
   </div>
-  <script type="module" src="admin.js?v=20260920"></script><script type="module" src="products.js"></script><script type="module" src="orders.js?v=20260926"></script><script type="module" src="counters.js"></script>
+  <script type="module" src="promotions.js?v=20261126"></script>
+    <script type="module" src="admin.js?v=20260920"></script><script type="module" src="products.js"></script><script type="module" src="orders.js?v=20260926"></script><script type="module" src="counters.js"></script>
   <script type="module">
     import { auth, db, FIREBASE_READY } from "../js/firebase-init.js";
     import { collection, getDocs, addDoc, updateDoc, deleteDoc, doc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js";

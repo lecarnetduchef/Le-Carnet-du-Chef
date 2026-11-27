@@ -41,7 +41,7 @@ function deliveryFeeCents(distanceKm) {
   return DELIVERY_BASE_CENTS + Math.ceil(distanceKm - DELIVERY_THRESHOLD_KM) * DELIVERY_STEP_CENTS;
 }
 
-function calculateValidatedOrder(validatedCart, { modeReception, distanceKm } = {}) {
+function calculateValidatedOrder(validatedCart, { modeReception, distanceKm, promotion = null } = {}) {
   if (!validatedCart || !Array.isArray(validatedCart.lignes) || !validatedCart.lignes.length) {
     fail("Aucune donnée panier validée à calculer.", "INVALID_VALIDATED_CART");
   }
@@ -74,11 +74,29 @@ function calculateValidatedOrder(validatedCart, { modeReception, distanceKm } = 
     ? deliveryFeeCents(distanceKm)
     : 0;
 
-  const totalCentimes = sousTotalCentimes + fraisLivraisonCentimes;
+  const reductionCentimes = promotion
+    ? promotion.reductionCentimes
+    : 0;
+
+  if (!Number.isSafeInteger(reductionCentimes)
+      || reductionCentimes < 0
+      || reductionCentimes > sousTotalCentimes) {
+    fail("Montant de remise invalide.", "INVALID_PROMOTION_DISCOUNT");
+  }
+
+  const sousTotalApresRemiseCentimes = sousTotalCentimes - reductionCentimes;
+  const totalCentimes = sousTotalApresRemiseCentimes + fraisLivraisonCentimes;
 
   return {
     lignes,
     sousTotalCentimes,
+    reductionCentimes,
+    sousTotalApresRemiseCentimes,
+    promotion: promotion ? {
+      code: promotion.code,
+      campaignId: promotion.campaignId,
+      type: promotion.type,
+    } : null,
     fraisLivraisonCentimes,
     totalCentimes,
     devise: CURRENCY,
