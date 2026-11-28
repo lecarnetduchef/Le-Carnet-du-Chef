@@ -17,7 +17,11 @@ function statusClass(status) {
 }
 
 function isPaidOrder(order) {
-  return String(order?.paiement?.statut || "").trim().toLowerCase() === "paye" && String(order?.paiement?.provider || "").trim().toLowerCase() === "stripe";
+  const provider = String(order?.paiement?.provider || "").trim().toLowerCase();
+  const status = String(order?.paiement?.statut || "").trim().toLowerCase();
+
+  return (provider === "stripe" && status === "paye") ||
+    (provider === "promotion" && status === "offert");
 }
 
 function init() {
@@ -189,7 +193,7 @@ function renderDetail(order) {
     ["Ville", order.ville],
     ["Précisions", order.precisions],
     ["Allergies / informations alimentaires", order.allergies],
-    ["Paiement", "Stripe — payé"],
+    ["Paiement", order.paiement?.provider === "promotion" && order.paiement?.statut === "offert" ? "Code promotionnel — offert" : "Stripe — payé"],
     ["Transaction Stripe", order.paiement?.transactionId],
     ["Facture", order.paiement?.invoiceStripeId],
     ["Montant total", order.montantTotal ?? (Number(order.montants?.totalCentimes || 0) / 100)],
