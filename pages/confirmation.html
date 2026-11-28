@@ -27,6 +27,18 @@
       const sessionId = params.get("session_id") || params.get("sessionId") || hashParams.get("session_id") || hashParams.get("sessionId");
       const endpoint = "https://europe-west9-carnet-du-chef.cloudfunctions.net/getPaymentStatus";
 
+      if (params.get("paiement") === "offert") {
+        const numeroCommande = params.get("numeroCommande") || "";
+        title.textContent = "Commande validée 🎉";
+        document.title = "Commande validée | Le Carnet du Chef";
+        message.textContent = "Votre code promotionnel a couvert la totalité de votre commande. Merci pour votre confiance.";
+        result.className = "notice success";
+        result.textContent = numeroCommande
+          ? `Commande ${numeroCommande} – offerte par votre code promotionnel.`
+          : "Votre commande est validée et offerte par votre code promotionnel.";
+        return;
+      }
+
       if (!sessionId) {
         result.textContent = "Aucune session de paiement n’a été fournie.";
         return;

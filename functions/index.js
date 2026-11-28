@@ -2,6 +2,8 @@ const admin = require("firebase-admin");
 const { getFirestore } = require("firebase-admin/firestore");
 const { onRequest } = require("firebase-functions/v2/https");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
+const { onTaskDispatched } = require("firebase-functions/tasks");
+const { getFunctions } = require("firebase-admin/functions");
 const { defineSecret } = require("firebase-functions/params");
 
 const STRIPE_SECRET_KEY = defineSecret("STRIPE_SECRET_KEY");
@@ -14,10 +16,10 @@ if (!admin.apps.length) admin.initializeApp();
 const db = getFirestore();
 const { getFormules, getProduits, getDessertsConfigurables, getCommandesConfig } = require("./catalog");
 const { createPayment, CreatePaymentError } = require("./createPayment");
-const { createInvoiceCheckoutSession, createQuoteCheckoutSession, getCheckoutStatus, handleStripeWebhook, retryPendingStripeInvoiceEmails } = require("./stripe");
+const { createInvoiceCheckoutSession, createQuoteCheckoutSession, getCheckoutStatus, handleStripeWebhook, retryPendingStripeInvoiceEmails, expirePromotionCheckoutSession } = require("./stripe");
 const { refundPayment, deleteOrder } = require("./adminFinance");
 const { submitDemande } = require("./demandes");
-const { createPromotionCampaign, listPromotionCampaigns, listPromotionCodes, setPromotionCampaignStatus, deletePromotionCampaign, previewPromotionCode } = require("./promotionAdmin");
+const { createPromotionCampaign, listPromotionCampaigns, listPromotionCodes, setPromotionCampaignStatus, deletePromotionCampaign, previewPromotionCode, validatePromotionCode, releaseExpiredPromotionReservation, releasePreviewReservationAfterEnqueueFailure } = require("./promotionAdmin");
 const { validateCartIntent } = require("./validation");
 const { calculateValidatedOrder } = require("./pricing");
 
@@ -429,10 +431,43 @@ const previewPromotionCodeHttp = onRequest({ region: "europe-west9", cors: true 
       { getFormules, getProduits, getDessertsConfigurables }
     );
     const pricing = calculateValidatedOrder(validatedCart, { modeReception: "retrait" });
-    const preview = await previewPromotionCode(
+    const requestId = req.body?.requestId;
+    if (typeof requestId !== "string" || !requestId.trim()) {
+      return res.status(400).json({
+        ok: false,
+        code: "REQUEST_ID_REQUIRED",
+        message: "Identifiant de réservation manquant. Veuillez réessayer."
+      });
+    }
+
+    const preview = await validatePromotionCode(
       req.body?.codePromotionnel,
-      pricing.sousTotalCentimes
+      pricing.sousTotalCentimes,
+      requestId
     );
+
+    try {
+      await getFunctions().taskQueue("locations/europe-west6/functions/expirePromotionReservation").enqueue({
+        requestId: preview.requestId,
+        phase: "preview",
+        expiresAt: preview.expiresAt
+      }, {
+        scheduleDelaySeconds: Math.max(0, Math.ceil((preview.expiresAt - Date.now()) / 1000)),
+        dispatchDeadlineSeconds: 60
+      });
+    } catch (enqueueError) {
+      try {
+        await releasePreviewReservationAfterEnqueueFailure({
+          requestId: preview.requestId,
+          code: preview.code,
+          expiresAt: preview.expiresAt
+        });
+      } catch (releaseError) {
+        console.error("Échec de libération après erreur Cloud Tasks :", releaseError);
+      }
+      throw enqueueError;
+    }
+
     return res.status(200).json({ ok: true, ...preview });
   } catch (error) {
     return res.status(error.status || 400).json({
@@ -512,4 +547,33 @@ const retryStripeInvoiceEmails = onSchedule({
   await retryPendingStripeInvoiceEmails();
 });
 
-module.exports = { retryStripeInvoiceEmails, previewPromotionCode: previewPromotionCodeHttp, createPromotionCampaign: createPromotionCampaignHttp, listPromotionCampaigns: listPromotionCampaignsHttp, listPromotionCodes: listPromotionCodesHttp, setPromotionCampaignStatus: setPromotionCampaignStatusHttp, deletePromotionCampaign: deletePromotionCampaignHttp, getFormules, getProduits, getDessertsConfigurables, getCommandesConfig, createPayment: createPaymentHttp, createInvoicePayment: createInvoicePaymentHttp, sendQuoteEmail: sendQuoteEmailHttp, sendInvoiceEmail: sendInvoiceEmailHttp, sendInvoicePaymentLink: sendInvoicePaymentLinkHttp, getPaymentStatus: getPaymentStatusHttp, stripeWebhook, getCatalogue, submitDemande, refundPayment, deleteOrder };
+const expirePromotionReservation = onTaskDispatched({
+  region: "europe-west6",
+  retryConfig: {
+    maxAttempts: 5,
+    minBackoffSeconds: 30,
+    maxBackoffSeconds: 300,
+    maxDoublings: 3
+  }
+}, async (req) => {
+  const task = req.data || {};
+
+  if (!task.requestId || !task.phase) {
+    throw new Error("Données de tâche d'expiration invalides.");
+  }
+
+  if (task.phase === "preview") {
+    return releaseExpiredPromotionReservation({
+      requestId: task.requestId,
+      expiresAt: task.expiresAt
+    });
+  }
+
+  if (task.phase === "checkout") {
+    return expirePromotionCheckoutSession(task);
+  }
+
+  throw new Error("Phase d'expiration inconnue.");
+});
+
+module.exports = { expirePromotionReservation, retryStripeInvoiceEmails, previewPromotionCode: previewPromotionCodeHttp, createPromotionCampaign: createPromotionCampaignHttp, listPromotionCampaigns: listPromotionCampaignsHttp, listPromotionCodes: listPromotionCodesHttp, setPromotionCampaignStatus: setPromotionCampaignStatusHttp, deletePromotionCampaign: deletePromotionCampaignHttp, getFormules, getProduits, getDessertsConfigurables, getCommandesConfig, createPayment: createPaymentHttp, createInvoicePayment: createInvoicePaymentHttp, sendQuoteEmail: sendQuoteEmailHttp, sendInvoiceEmail: sendInvoiceEmailHttp, sendInvoicePaymentLink: sendInvoicePaymentLinkHttp, getPaymentStatus: getPaymentStatusHttp, stripeWebhook, getCatalogue, submitDemande, refundPayment, deleteOrder };

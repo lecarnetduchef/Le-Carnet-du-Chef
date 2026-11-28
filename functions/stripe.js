@@ -1,6 +1,7 @@
 const Stripe = require("stripe");
 const crypto = require("crypto");
 const { getFirestore, Timestamp } = require("firebase-admin/firestore");
+const { getFunctions } = require("firebase-admin/functions");
 const { validateRequestId } = require("./idempotency");
 const { handleExpiredCheckoutReservation } = require("./promotionAdmin");
 const { finalizePaidOrder, OrderCreationError, attachInvoiceToOrder } = require("./order");
@@ -37,7 +38,38 @@ async function createCheckoutSession({ requestId, paymentAttempt }) {
   if (attempt.status === "paid") return { checkoutUrl: null, stripeCheckoutSessionId: attempt.stripeCheckoutSessionId || null, alreadyPaid: true };
   if (attempt.status === "refunded") return { checkoutUrl: null, stripeCheckoutSessionId: attempt.stripeCheckoutSessionId || null, alreadyRefunded: true };
   if (attempt.status !== "awaiting_payment") throw new Error("La tentative de paiement n'est pas prête pour Stripe.");
-  if (attempt.checkoutUrl && attempt.stripeCheckoutSessionId) return { checkoutUrl: attempt.checkoutUrl, stripeCheckoutSessionId: attempt.stripeCheckoutSessionId, alreadyCreated: true };
+  if (attempt.checkoutUrl && attempt.stripeCheckoutSessionId) {
+    const reservationRef = db.collection("promotionReservations").doc(validRequestId);
+    const reservationSnap = await reservationRef.get();
+
+    if (reservationSnap.exists) {
+      const reservation = reservationSnap.data() || {};
+
+      if (reservation.status !== "reserved" || reservation.phase !== "checkout") {
+        throw new Error("La réservation promotionnelle n'est plus active. Vérifiez à nouveau votre code.");
+      }
+
+      if (reservation.status === "reserved" && reservation.phase === "checkout") {
+        const expiresAt = reservation.expiresAt?.toMillis?.();
+
+        if (!expiresAt || reservation.stripeCheckoutSessionId !== attempt.stripeCheckoutSessionId) {
+          throw new Error("État de réservation incompatible avec la session Stripe existante.");
+        }
+
+        await enqueuePromotionCheckoutExpiry({
+          requestId: validRequestId,
+          expiresAt,
+          stripeCheckoutSessionId: attempt.stripeCheckoutSessionId
+        });
+      }
+    }
+
+    return {
+      checkoutUrl: attempt.checkoutUrl,
+      stripeCheckoutSessionId: attempt.stripeCheckoutSessionId,
+      alreadyCreated: true
+    };
+  }
 
   const order = attempt.orderData;
   const lines = Array.isArray(order.lignes) ? order.lignes : [];
@@ -99,6 +131,7 @@ async function createCheckoutSession({ requestId, paymentAttempt }) {
 
   const session = await getStripe().checkout.sessions.create({
     mode: "payment",
+    expires_at: Math.floor(Date.now() / 1000) + 1800,
     line_items: lineItems,
     customer_email: order.client?.email || undefined,
     client_reference_id: validRequestId,
@@ -136,7 +169,146 @@ async function createCheckoutSession({ requestId, paymentAttempt }) {
     updatedAt: Timestamp.now()
   });
 
+  const reservationRef = db.collection("promotionReservations").doc(validRequestId);
+  const reservationSnap = await reservationRef.get();
+
+  if (reservationSnap.exists) {
+    const reservation = reservationSnap.data() || {};
+
+    if (reservation.status === "reserved") {
+      const expiresAt = Number(session.created) * 1000 + 10 * 60 * 1000;
+
+      await reservationRef.update({
+        phase: "checkout",
+        expiresAt: Timestamp.fromMillis(expiresAt),
+        stripeCheckoutSessionId: session.id,
+        updatedAt: Timestamp.now()
+      });
+
+      await enqueuePromotionCheckoutExpiry({
+        requestId: validRequestId,
+        expiresAt,
+        stripeCheckoutSessionId: session.id
+      });
+    }
+  }
+
   return { checkoutUrl: session.url, stripeCheckoutSessionId: session.id, alreadyCreated: false };
+}
+
+
+async function enqueuePromotionCheckoutExpiry({ requestId, expiresAt, stripeCheckoutSessionId }) {
+  try {
+    await getFunctions()
+      .taskQueue("locations/europe-west6/functions/expirePromotionReservation")
+      .enqueue({
+        requestId,
+        phase: "checkout",
+        expiresAt,
+        stripeCheckoutSessionId
+      }, {
+        scheduleDelaySeconds: Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000)),
+        dispatchDeadlineSeconds: 60
+      });
+  } catch (enqueueError) {
+    console.error("Échec de programmation de l'expiration promotionnelle :", enqueueError);
+
+    let result;
+    try {
+      result = await expirePromotionCheckoutSession({
+        requestId,
+        expiresAt,
+        stripeCheckoutSessionId
+      });
+    } catch (expirationError) {
+      console.error("Échec de la fermeture immédiate de la session Stripe :", expirationError);
+      const error = new Error(
+        "La programmation de l'expiration a échoué. La fermeture de la session Stripe n'a pas pu être confirmée."
+      );
+      error.code = "PROMOTION_CHECKOUT_EXPIRY_UNCONFIRMED";
+      throw error;
+    }
+
+    if (result.reason === "session_completed") {
+      const error = new Error(
+        "La session Stripe est déjà terminée. Le traitement du paiement doit se poursuivre."
+      );
+      error.code = "PROMOTION_CHECKOUT_ALREADY_COMPLETED";
+      throw error;
+    }
+
+    if (!result.expired) {
+      const error = new Error(
+        "La fermeture de la session Stripe n'a pas été confirmée. La réservation reste protégée."
+      );
+      error.code = "PROMOTION_CHECKOUT_EXPIRY_UNCONFIRMED";
+      throw error;
+    }
+
+    const error = new Error(
+      "La session Stripe a été fermée après un incident de programmation. Vérifiez à nouveau votre code promotionnel."
+    );
+    error.code = "PROMOTION_CHECKOUT_CLOSED_AFTER_SCHEDULING_FAILURE";
+    throw error;
+  }
+}
+
+async function expirePromotionCheckoutSession({ requestId, expiresAt, stripeCheckoutSessionId }) {
+  const validRequestId = validateRequestId(requestId);
+
+  if (typeof stripeCheckoutSessionId !== "string" || !stripeCheckoutSessionId.trim()) {
+    throw new Error("Identifiant de session Stripe manquant pour l'expiration.");
+  }
+
+  const reservationRef = db.collection("promotionReservations").doc(validRequestId);
+  const reservationSnap = await reservationRef.get();
+
+  if (!reservationSnap.exists) return { expired: false, reason: "reservation_not_found" };
+
+  const reservation = reservationSnap.data() || {};
+  const currentExpiry = reservation.expiresAt?.toMillis?.();
+
+  if (
+    reservation.status !== "reserved" ||
+    reservation.phase !== "checkout" ||
+    currentExpiry !== Number(expiresAt) ||
+    reservation.stripeCheckoutSessionId !== stripeCheckoutSessionId
+  ) {
+    return { expired: false, reason: "reservation_changed" };
+  }
+
+  const stripe = getStripe();
+  let session = await stripe.checkout.sessions.retrieve(stripeCheckoutSessionId);
+
+  if (session.status === "complete") {
+    return { expired: false, reason: "session_completed" };
+  }
+
+  if (session.status === "open") {
+    try {
+      session = await stripe.checkout.sessions.expire(stripeCheckoutSessionId);
+    } catch (expireError) {
+      // Un paiement peut avoir terminé la session entre retrieve() et expire().
+      session = await stripe.checkout.sessions.retrieve(stripeCheckoutSessionId);
+
+      if (session.status !== "complete" && session.status !== "expired") {
+        throw expireError;
+      }
+    }
+  }
+
+  if (session.status === "complete") {
+    return { expired: false, reason: "session_completed" };
+  }
+
+  if (session.status === "expired") {
+    return handleExpiredCheckoutReservation({
+      requestId: validRequestId,
+      stripeCheckoutSessionId
+    });
+  }
+
+  return { expired: false, reason: "session_not_expired", status: session.status };
 }
 
 async function createInvoiceCheckoutSession({ factureId }) {
@@ -1047,4 +1219,4 @@ async function handleStripeWebhook(rawBody, signature) {
   }
 }
 
-module.exports = { createInvoiceCheckoutSession, createCheckoutSession, createQuoteCheckoutSession, getCheckoutStatus, handleStripeWebhook, sendNewOrderNotificationEmail, retryPendingStripeInvoiceEmails };
+module.exports = { createInvoiceCheckoutSession, createCheckoutSession, expirePromotionCheckoutSession, createQuoteCheckoutSession, getCheckoutStatus, handleStripeWebhook, sendNewOrderNotificationEmail, retryPendingStripeInvoiceEmails };

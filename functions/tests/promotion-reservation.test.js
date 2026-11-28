@@ -55,7 +55,7 @@ Module._load = function(request, parent, isMain) {
   if (request === "firebase-admin/firestore") {
     return {
       getFirestore: () => db,
-      Timestamp: { now: () => new Date() },
+      Timestamp: { now: () => new Date(), fromMillis: (value) => ({ toMillis: () => value, toDate: () => new Date(value) }) },
     };
   }
 
@@ -133,12 +133,14 @@ test("reprend une réservation active après désactivation de la campagne", asy
   assert.equal(documents.get(key("promotionCodes", code)).reservations, 1);
 });
 
-test("reprend une réservation active après expiration de la campagne", async () => {
+test("refuse de reprendre une réservation active après expiration de la campagne", async () => {
   prepare({ reservation: true, expired: true });
 
-  const result = await promotionAdmin.validatePromotionCode(code, subtotal, requestId);
+  await assert.rejects(
+    promotionAdmin.validatePromotionCode(code, subtotal, requestId),
+    { code: "PROMO_EXPIRED" }
+  );
 
-  assert.equal(result.reductionCentimes, 1000);
   assert.equal(documents.get(key("promotionCodes", code)).reservations, 1);
 });
 
@@ -203,5 +205,70 @@ test("reprend une réservation active même lorsque le plafond global est attein
   assert.equal(result.reductionCentimes, 1000);
   assert.equal(documents.get(key("promotionCampaigns", campaignId)).reservations, 1);
   assert.equal(documents.get(key("promotionCampaigns", campaignId)).nombreUtilisations, 49);
+  assert.equal(documents.get(key("promotionCodes", code)).reservations, 1);
+});
+
+
+test("libère une réservation preview après échec de programmation", async () => {
+  prepare({ reservation: true });
+
+  const expiresAt = Date.now() - 1000;
+  documents.set(key("promotionReservations", requestId), {
+    requestId,
+    code,
+    campaignId,
+    status: "reserved",
+    phase: "preview",
+    expiresAt: { toMillis: () => expiresAt },
+  });
+
+  const result = await promotionAdmin.releasePreviewReservationAfterEnqueueFailure({
+    requestId, code, expiresAt
+  });
+
+  assert.equal(result.released, true);
+  assert.equal(documents.get(key("promotionReservations", requestId)).status, "released");
+  assert.equal(documents.get(key("promotionCodes", code)).reservations, 0);
+  assert.equal(documents.get(key("promotionCampaigns", campaignId)).reservations, 0);
+});
+
+test("ne libère pas une réservation preview dont l'expiration a changé", async () => {
+  prepare({ reservation: true });
+
+  const expiresAt = Date.now() - 1000;
+  documents.set(key("promotionReservations", requestId), {
+    requestId, code, campaignId,
+    status: "reserved",
+    phase: "preview",
+    expiresAt: { toMillis: () => expiresAt + 5000 },
+  });
+
+  const result = await promotionAdmin.releasePreviewReservationAfterEnqueueFailure({
+    requestId, code, expiresAt
+  });
+
+  assert.equal(result.released, false);
+  assert.equal(result.reason, "reservation_changed");
+  assert.equal(documents.get(key("promotionCodes", code)).reservations, 1);
+});
+
+test("ne libère pas une réservation preview si une tentative de paiement existe", async () => {
+  prepare({ reservation: true });
+
+  const expiresAt = Date.now() - 1000;
+  documents.set(key("promotionReservations", requestId), {
+    requestId, code, campaignId,
+    status: "reserved",
+    phase: "preview",
+    expiresAt: { toMillis: () => expiresAt },
+  });
+  documents.set(key("paymentAttempts", requestId), { status: "awaiting_payment" });
+
+  const result = await promotionAdmin.releasePreviewReservationAfterEnqueueFailure({
+    requestId, code, expiresAt
+  });
+
+  assert.equal(result.released, false);
+  assert.equal(result.reason, "payment_attempt_exists");
   assert.equal(documents.get(key("promotionCodes", code)).reservations, 1);
 });

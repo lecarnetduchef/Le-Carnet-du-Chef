@@ -283,6 +283,14 @@ async function validatePromotionCode(rawCode, sousTotalCentimes, requestId) {
     }
 
     const campaign = campaignSnap.data();
+    const now = Date.now();
+
+    // La date de fin invalide toujours le code, même pour une réservation existante.
+    if (campaign.dateFin && campaign.dateFin.toMillis() <= now) {
+      throw adminError("Ce code a expiré.", "PROMO_EXPIRED");
+    }
+
+    let expiresAtMillis = null;
 
     if (sousTotalCentimes < (campaign.commandeMinimumCentimes || 0)) {
       throw adminError("Le montant minimum de commande n'est pas atteint.", "PROMO_MINIMUM_NOT_REACHED");
@@ -299,9 +307,14 @@ async function validatePromotionCode(rawCode, sousTotalCentimes, requestId) {
       if (existing.status !== "reserved") {
         throw adminError("La réservation de ce code n'est plus active.", "PROMO_RESERVATION_NOT_ACTIVE");
       }
-    } else {
-      const now = Date.now();
 
+      if (existing.expiresAt && typeof existing.expiresAt.toMillis === "function") {
+        expiresAtMillis = existing.expiresAt.toMillis();
+        if (expiresAtMillis <= now) {
+          throw adminError("Le délai de réservation de ce code est expiré. Vérifiez à nouveau le code.", "PROMO_RESERVATION_EXPIRED");
+        }
+      }
+    } else {
       if (codeData.active !== true || campaign.active !== true) {
         throw adminError("Ce code promotionnel est désactivé.", "PROMO_INACTIVE");
       }
@@ -345,13 +358,17 @@ async function validatePromotionCode(rawCode, sousTotalCentimes, requestId) {
       }
 
       const nowTimestamp = Timestamp.now();
+      const expiresAt = Timestamp.fromMillis(now + 5 * 60 * 1000);
+      expiresAtMillis = expiresAt.toMillis();
 
       transaction.create(reservationRef, {
         requestId: validRequestId,
         code,
         campaignId: codeData.campaignId,
         status: "reserved",
+        phase: "preview",
         createdAt: nowTimestamp,
+        expiresAt,
         updatedAt: nowTimestamp,
       });
 
@@ -375,7 +392,66 @@ async function validatePromotionCode(rawCode, sousTotalCentimes, requestId) {
       type: campaign.type,
       reductionCentimes: discount.reductionCentimes,
       requestId: validRequestId,
+      expiresAt: expiresAtMillis,
     };
+  });
+}
+
+async function releasePreviewReservationAfterEnqueueFailure({ requestId, code, expiresAt }) {
+  const validRequestId = validateRequestId(requestId);
+  const reservationRef = db.collection("promotionReservations").doc(validRequestId);
+
+  return db.runTransaction(async (transaction) => {
+    const reservationSnap = await transaction.get(reservationRef);
+    if (!reservationSnap.exists) return { released: false, reason: "reservation_not_found" };
+
+    const reservation = reservationSnap.data();
+    const currentExpiry = reservation.expiresAt?.toMillis?.();
+
+    if (
+      reservation.requestId !== validRequestId ||
+      reservation.code !== code ||
+      reservation.status !== "reserved" ||
+      reservation.phase !== "preview" ||
+      currentExpiry !== Number(expiresAt)
+    ) {
+      return { released: false, reason: "reservation_changed" };
+    }
+
+    const attemptRef = db.collection("paymentAttempts").doc(validRequestId);
+    const attemptSnap = await transaction.get(attemptRef);
+    if (attemptSnap.exists) {
+      return { released: false, reason: "payment_attempt_exists" };
+    }
+
+    const codeRef = db.collection("promotionCodes").doc(reservation.code);
+    const campaignRef = db.collection("promotionCampaigns").doc(reservation.campaignId);
+    const codeSnap = await transaction.get(codeRef);
+    const campaignSnap = await transaction.get(campaignRef);
+
+    if (!codeSnap.exists || !campaignSnap.exists) {
+      throw adminError("Code ou campagne introuvable lors de l'annulation.", "PROMO_NOT_FOUND");
+    }
+
+    const codeReservations = Number(codeSnap.data().reservations || 0);
+    const campaignReservations = Number(campaignSnap.data().reservations || 0);
+
+    if (!Number.isSafeInteger(codeReservations) || codeReservations < 1 ||
+        !Number.isSafeInteger(campaignReservations) || campaignReservations < 1) {
+      throw adminError("Compteurs de réservations incohérents.", "PROMO_COUNTERS_INVALID");
+    }
+
+    const now = Timestamp.now();
+    transaction.update(codeRef, { reservations: codeReservations - 1, updatedAt: now });
+    transaction.update(campaignRef, { reservations: campaignReservations - 1, updatedAt: now });
+    transaction.update(reservationRef, {
+      status: "released",
+      releasedAt: now,
+      releaseReason: "preview_task_enqueue_failed",
+      updatedAt: now
+    });
+
+    return { released: true, requestId: validRequestId };
   });
 }
 
@@ -468,6 +544,66 @@ async function handleExpiredCheckoutReservation({ requestId, stripeCheckoutSessi
     });
 
     return { handled: true, requestId: validRequestId, released };
+  });
+}
+
+async function releaseExpiredPromotionReservation({ requestId, expiresAt }) {
+  const validRequestId = validateRequestId(requestId);
+  const reservationRef = db.collection("promotionReservations").doc(validRequestId);
+  const attemptRef = db.collection("paymentAttempts").doc(validRequestId);
+
+  return db.runTransaction(async (transaction) => {
+    const reservationSnap = await transaction.get(reservationRef);
+    if (!reservationSnap.exists) return { released: false, reason: "reservation_not_found" };
+
+    const reservation = reservationSnap.data();
+    if (reservation.status !== "reserved" || reservation.phase !== "preview") {
+      return { released: false, reason: "reservation_not_in_preview" };
+    }
+
+    const currentExpiry = reservation.expiresAt?.toMillis?.();
+    if (!currentExpiry || currentExpiry !== Number(expiresAt) || currentExpiry > Date.now()) {
+      return { released: false, reason: "not_expired_or_expiry_changed" };
+    }
+
+    // Une commande déjà engagée ne doit jamais perdre sa réservation de prévisualisation.
+    const attemptSnap = await transaction.get(attemptRef);
+    if (attemptSnap.exists) {
+      return { released: false, reason: "payment_attempt_exists" };
+    }
+
+    const codeRef = db.collection("promotionCodes").doc(reservation.code);
+    const campaignRef = db.collection("promotionCampaigns").doc(reservation.campaignId);
+    const codeSnap = await transaction.get(codeRef);
+    const campaignSnap = await transaction.get(campaignRef);
+
+    if (!codeSnap.exists || !campaignSnap.exists) {
+      throw adminError("Code ou campagne introuvable lors de l'expiration.", "PROMO_NOT_FOUND");
+    }
+
+    const codeReservations = Number(codeSnap.data().reservations || 0);
+    const campaignReservations = Number(campaignSnap.data().reservations || 0);
+    if (!Number.isSafeInteger(codeReservations) || codeReservations < 1 ||
+        !Number.isSafeInteger(campaignReservations) || campaignReservations < 1) {
+      throw adminError("Compteurs de réservations incohérents.", "PROMO_COUNTERS_INVALID");
+    }
+
+    const now = Timestamp.now();
+    transaction.update(codeRef, {
+      reservations: codeReservations - 1,
+      updatedAt: now,
+    });
+    transaction.update(campaignRef, {
+      reservations: campaignReservations - 1,
+      updatedAt: now,
+    });
+    transaction.update(reservationRef, {
+      status: "released",
+      releasedAt: now,
+      updatedAt: now,
+    });
+
+    return { released: true, requestId: validRequestId };
   });
 }
 
@@ -697,5 +833,7 @@ module.exports = {
   deletePromotionCampaign,
   previewPromotionCode,
   releasePromotionReservation,
+  releaseExpiredPromotionReservation,
+  releasePreviewReservationAfterEnqueueFailure,
   handleExpiredCheckoutReservation,
 };

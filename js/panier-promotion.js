@@ -9,6 +9,8 @@ const feedback = document.querySelector("#cart-promotion-feedback");
 const result = document.querySelector("#cart-promotion-result");
 const discountOutput = document.querySelector("#cart-promotion-discount");
 const totalOutput = document.querySelector("#cart-promotion-total");
+const countdownOutput = document.querySelector("#cart-promotion-countdown");
+let countdownTimer = null;
 const euro = new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR" });
 
 function cartLinesForServer(cart) {
@@ -41,10 +43,67 @@ function cartLinesForServer(cart) {
   });
 }
 
-function resetPreview(message = "") {
+
+function generateRequestId() {
+  if (window.crypto?.randomUUID) return window.crypto.randomUUID().replace(/-/g, "");
+  const bytes = new Uint8Array(32);
+  window.crypto?.getRandomValues?.(bytes);
+  if (bytes.some((byte) => byte !== 0)) {
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
+}
+
+function stopCountdown() {
+  if (countdownTimer) window.clearInterval(countdownTimer);
+  countdownTimer = null;
+}
+
+function expireLocalPreview(message) {
+  stopCountdown();
   localStorage.removeItem(STORAGE_KEY);
   localStorage.removeItem(PREVIEW_STORAGE_KEY);
   result.hidden = true;
+  feedback.textContent = message;
+  feedback.className = "notice warning";
+}
+
+function renderStoredPreview(preview, message = "Code promotionnel valide.") {
+  stopCountdown();
+  if (!preview || !Number.isFinite(Number(preview.expiresAt)) || !preview.requestId) {
+    expireLocalPreview("La réservation du code promotionnel est invalide. Vérifiez à nouveau votre code.");
+    return;
+  }
+
+  const updateCountdown = () => {
+    const remaining = Number(preview.expiresAt) - Date.now();
+    if (remaining <= 0) {
+      expireLocalPreview("Votre réservation promotionnelle a expiré. Vérifiez à nouveau votre code pour en réserver un nouveau.");
+      return;
+    }
+    const seconds = Math.ceil(remaining / 1000);
+    const minutes = Math.floor(seconds / 60);
+    const rest = seconds % 60;
+    countdownOutput.textContent = `Votre code est réservé pendant encore ${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}.`;
+  };
+
+  discountOutput.textContent = euro.format(Number(preview.reductionCentimes || 0) / 100);
+  totalOutput.textContent = euro.format(Number(preview.sousTotalApresRemiseCentimes || 0) / 100);
+  feedback.textContent = message;
+  feedback.className = "notice success";
+  result.hidden = false;
+  updateCountdown();
+  if (Number(preview.expiresAt) > Date.now()) {
+    countdownTimer = window.setInterval(updateCountdown, 1000);
+  }
+}
+
+function resetPreview(message = "") {
+  stopCountdown();
+  localStorage.removeItem(STORAGE_KEY);
+  localStorage.removeItem(PREVIEW_STORAGE_KEY);
+  result.hidden = true;
+  if (countdownOutput) countdownOutput.textContent = "";
   feedback.textContent = message;
   feedback.className = "cart-note";
 }
@@ -64,6 +123,7 @@ button?.addEventListener("click", async () => {
 
   resetPreview("Vérification en cours…");
   button.disabled = true;
+  const requestId = generateRequestId();
 
   try {
     const response = await fetch(PREVIEW_URL, {
@@ -71,6 +131,7 @@ button?.addEventListener("click", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         codePromotionnel: code,
+        requestId,
         lignes: cartLinesForServer(cart)
       })
     });
@@ -85,13 +146,12 @@ button?.addEventListener("click", async () => {
       code: data.code,
       reductionCentimes: data.reductionCentimes,
       sousTotalApresRemiseCentimes: data.sousTotalApresRemiseCentimes,
+      requestId: data.requestId || requestId,
+      expiresAt: Number(data.expiresAt),
       panier: cartLinesForServer(cart)
     }));
-    discountOutput.textContent = euro.format(data.reductionCentimes / 100);
-    totalOutput.textContent = euro.format(data.sousTotalApresRemiseCentimes / 100);
-    feedback.textContent = "Code promotionnel valide.";
-    feedback.className = "notice success";
-    result.hidden = false;
+    const savedPreview = JSON.parse(localStorage.getItem(PREVIEW_STORAGE_KEY) || "null");
+    renderStoredPreview(savedPreview);
     input.value = data.code;
   } catch (error) {
     resetPreview(error.message || "Impossible de vérifier ce code pour le moment.");
@@ -99,3 +159,17 @@ button?.addEventListener("click", async () => {
     button.disabled = false;
   }
 });
+
+const savedCode = localStorage.getItem(STORAGE_KEY);
+const savedPreview = JSON.parse(localStorage.getItem(PREVIEW_STORAGE_KEY) || "null");
+if (savedCode && savedPreview) {
+  const currentCart = cartLinesForServer(getCart());
+  if (JSON.stringify(currentCart) !== JSON.stringify(savedPreview.panier)) {
+    expireLocalPreview("Votre panier a changé : vérifiez à nouveau votre code promotionnel.");
+  } else if (Number(savedPreview.expiresAt) <= Date.now()) {
+    expireLocalPreview("Votre réservation promotionnelle a expiré. Vérifiez à nouveau votre code.");
+  } else {
+    if (input) input.value = savedCode;
+    renderStoredPreview(savedPreview, "Votre réservation promotionnelle est toujours active.");
+  }
+}

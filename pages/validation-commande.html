@@ -988,7 +988,26 @@
           return;
         }
 
-        if (!activeRequestId) activeRequestId = generateRequestId();
+        const promoCode = localStorage.getItem("cdc-code-promo-v1") || "";
+        if (promoCode) {
+          let promoPreview = null;
+          try {
+            promoPreview = JSON.parse(localStorage.getItem("cdc-promo-preview-v1") || "null");
+          } catch {}
+          if (!promoPreview?.requestId || !Number.isFinite(Number(promoPreview.expiresAt)) || Number(promoPreview.expiresAt) <= Date.now()) {
+            summaryError.textContent = "Votre réservation promotionnelle a expiré ou n'est plus valide. Retournez au panier pour vérifier à nouveau votre code.";
+            summaryError.hidden = false;
+            return;
+          }
+          if (JSON.stringify(promoPreview.panier) !== JSON.stringify(buildPaymentPayload().lignes)) {
+            summaryError.textContent = "Votre panier a changé depuis la vérification du code. Retournez au panier pour vérifier à nouveau votre code.";
+            summaryError.hidden = false;
+            return;
+          }
+          activeRequestId = promoPreview.requestId;
+        } else if (!activeRequestId) {
+          activeRequestId = generateRequestId();
+        }
         submitting = true;
         finalValidationButton.disabled = true;
         finalValidationButton.textContent = "Validation en cours…";
@@ -1013,16 +1032,29 @@
             throw error;
           }
 
-          if (!data.checkoutUrl || typeof data.checkoutUrl !== "string") {
-  const error = new Error("createPayment returned no checkoutUrl");
-  error.code = "PAYMENT_CHECKOUT_URL_MISSING";
-  throw error;
-}
+          if (data.paiementOffert === true) {
+            localStorage.removeItem("cdc-panier-v1");
+            localStorage.removeItem("cdc-code-promo-v1");
+            localStorage.removeItem("cdc-promo-preview-v1");
 
-// createPayment prépare la tentative de paiement ; la commande n'est
-// confirmée qu'après paiement Stripe et retour vers confirmation.html.
-// Le panier reste volontairement intact jusqu'à ce moment.
-window.location.assign(data.checkoutUrl);
+            const confirmationParams = new URLSearchParams({
+              paiement: "offert",
+              commandeId: String(data.commandeId || ""),
+              numeroCommande: String(data.numeroCommande || "")
+            });
+
+            window.location.assign(`confirmation.html?${confirmationParams.toString()}`);
+            return;
+          }
+
+          if (!data.checkoutUrl || typeof data.checkoutUrl !== "string") {
+            const error = new Error("createPayment returned no checkoutUrl");
+            error.code = "PAYMENT_CHECKOUT_URL_MISSING";
+            throw error;
+          }
+
+          // Le panier reste intact jusqu'au retour de paiement Stripe.
+          window.location.assign(data.checkoutUrl);
         } catch (error) {
           summaryError.textContent = showServerError(error);
           summaryError.hidden = false;
