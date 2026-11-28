@@ -7,6 +7,20 @@ const pageTitle = document.querySelector("#category-page-title");
 const userEmail = document.querySelector("#category-user-email");
 const logoutBtn = document.querySelector("#category-logout-btn");
 const sidebar = document.querySelector("#category-sidebar");
+
+const productsSubmenu = sidebar?.querySelector(".admin-nav-submenu");
+if (productsSubmenu && !productsSubmenu.querySelector('[data-category="desserts-configurables"]')) {
+  const item = document.createElement("a");
+  item.className = "admin-nav-item admin-nav-subitem";
+  item.dataset.category = "desserts-configurables";
+  item.href = "desserts-configurables.html";
+  item.append(document.createTextNode("• "));
+  const label = document.createElement("span");
+  label.textContent = "Desserts personnalisables";
+  item.append(label);
+  productsSubmenu.append(item);
+}
+
 const mobileMenu = document.querySelector("#category-menu-toggle");
 const subItems = Array.from(document.querySelectorAll(".admin-nav-subitem[data-category]"));
 const productsSection = document.querySelector("#products-section");

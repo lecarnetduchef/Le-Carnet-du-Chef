@@ -723,3 +723,40 @@
     font-size: 1.25rem;
   }
 }
+
+
+/* Bouton de déconnexion premium */
+.btn.btn-secondary.admin-logout-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .65rem;
+  padding: .72rem 1.15rem;
+  border: 1px solid #263d35;
+  border-radius: 10px;
+  background: #263d35;
+  color: #fff;
+  font-weight: 600;
+  font-size: .9rem;
+  letter-spacing: .01em;
+  box-shadow: 0 3px 10px rgba(38, 61, 53, .12);
+  transition: background .2s ease, box-shadow .2s ease, transform .2s ease;
+}
+.btn.btn-secondary.admin-logout-btn:hover:not(:disabled) {
+  background: #345347;
+  box-shadow: 0 5px 15px rgba(38, 61, 53, .2);
+  transform: translateY(-1px);
+}
+.btn.btn-secondary.admin-logout-btn:focus-visible {
+  outline: 3px solid rgba(115, 145, 128, .4);
+  outline-offset: 3px;
+}
+.btn.btn-secondary.admin-logout-btn:disabled {
+  opacity: .65;
+  cursor: wait;
+}
+.admin-logout-icon {
+  width: 17px;
+  height: 17px;
+  flex: 0 0 17px;
+}
