@@ -8,7 +8,14 @@
       "firebase.json",
       "**/.*",
       "**/*.bak*",
-      "**/node_modules/**"
+      "**/node_modules/**",
+      "functions/**",
+      "apps-script/**",
+      "firestore.rules",
+      "firestore-debug.log",
+      "**/*.log",
+      "README.md",
+      "**/README.md"
     ]
   },
   "firestore": {

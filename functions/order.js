@@ -263,6 +263,323 @@ function requiredStockByProduct(orderData) {
   return requirements;
 }
 
+
+function stockReservationMatchesOrder(reservation, orderData) {
+  if (!Array.isArray(reservation?.items)) return false;
+
+  const expected = requiredStockByProduct(orderData);
+  const actual = new Map();
+
+  for (const item of reservation.items) {
+    const productId = String(item?.productId || "").trim();
+    const quantity = Number(item?.quantity);
+
+    if (!productId || !Number.isSafeInteger(quantity) || quantity <= 0
+        || actual.has(productId)) {
+      return false;
+    }
+
+    actual.set(productId, quantity);
+  }
+
+  if (actual.size !== expected.size) return false;
+
+  for (const [productId, quantity] of expected) {
+    if (actual.get(productId) !== quantity) return false;
+  }
+
+  return true;
+}
+
+
+async function reserveOrderStock({ requestId }) {
+  const validRequestId = validateRequestId(requestId);
+  const attemptRef = db.collection("paymentAttempts").doc(validRequestId);
+  const reservationRef = db.collection("stockReservations").doc(validRequestId);
+
+  return db.runTransaction(async (transaction) => {
+    const [attemptSnapshot, reservationSnapshot] = await Promise.all([
+      transaction.get(attemptRef),
+      transaction.get(reservationRef),
+    ]);
+
+    if (!attemptSnapshot.exists) fail("Tentative de paiement introuvable.", "PAYMENT_ATTEMPT_NOT_FOUND");
+
+    const attempt = attemptSnapshot.data() || {};
+    if (attempt.status !== "awaiting_payment" || !attempt.orderData) {
+      fail("La tentative n'est pas prête pour la réservation du stock.", "PAYMENT_ATTEMPT_NOT_READY");
+    }
+
+    const requirements = requiredStockByProduct(attempt.orderData);
+
+    if (reservationSnapshot.exists) {
+      const existing = reservationSnapshot.data() || {};
+
+      if (existing.status !== "reserved") {
+        fail("La réservation de stock n'est plus active.", "STOCK_RESERVATION_NOT_ACTIVE");
+      }
+
+      if (!stockReservationMatchesOrder(existing, attempt.orderData)) {
+        fail("La réservation existante ne correspond pas à la commande.", "STOCK_RESERVATION_INCONSISTENT");
+      }
+
+      const existingEntries = [...requirements.entries()];
+      const existingRefs = existingEntries.map(([productId]) =>
+        db.collection("produits").doc(productId)
+      );
+      const existingSnapshots = existingRefs.length
+        ? await transaction.getAll(...existingRefs)
+        : [];
+
+      for (let i = 0; i < existingSnapshots.length; i += 1) {
+        const snapshot = existingSnapshots[i];
+        const [productId, needed] = existingEntries[i];
+        const reserved = Number(snapshot.data()?.stockReserve ?? 0);
+
+        if (!snapshot.exists || !Number.isSafeInteger(reserved) || reserved < needed) {
+          fail(`Réservation de stock incohérente pour ${productId}.`, "STOCK_RESERVATION_INCONSISTENT");
+        }
+      }
+
+      return { idempotent: true, items: existing.items };
+    }
+    const entries = [...requirements.entries()];
+    const refs = entries.map(([productId]) => db.collection("produits").doc(productId));
+    const snapshots = refs.length ? await transaction.getAll(...refs) : [];
+
+    const items = [];
+
+    for (let i = 0; i < snapshots.length; i += 1) {
+      const snapshot = snapshots[i];
+      const [productId, needed] = entries[i];
+
+      if (!snapshot.exists) fail(`Produit ${productId} introuvable.`, "STOCK_PRODUCT_NOT_FOUND");
+
+      const data = snapshot.data() || {};
+      const available = Number(data.stockDisponible);
+      const reserved = Number(data.stockReserve ?? 0);
+
+      if (!Number.isSafeInteger(available) || available < 0 ||
+          !Number.isSafeInteger(reserved) || reserved < 0) {
+        fail(`Stock invalide pour ${productId}.`, "INVALID_STOCK_DATA");
+      }
+
+      if (available - reserved < needed) {
+        fail(`Stock insuffisant pour ${productId}.`, "INSUFFICIENT_STOCK");
+      }
+
+      items.push({ productId, quantity: needed, previousReserved: reserved });
+    }
+
+    for (let i = 0; i < snapshots.length; i += 1) {
+      const data = snapshots[i].data() || {};
+      transaction.update(refs[i], {
+        stockReserve: Number(data.stockReserve ?? 0) + entries[i][1],
+        updatedAt: Timestamp.now(),
+      });
+    }
+
+    transaction.create(reservationRef, {
+      requestId: validRequestId,
+      status: "reserved",
+      items: items.map(({ productId, quantity }) => ({ productId, quantity })),
+      createdAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+    });
+
+    transaction.update(attemptRef, {
+      stockReserved: true,
+      stockReservationStatus: "reserved",
+      updatedAt: Timestamp.now(),
+    });
+
+    return { idempotent: false, items };
+  });
+}
+
+async function releaseOrderStockReservation({
+  requestId,
+  reason = "checkout_expired",
+  stripeCheckoutSessionId = null
+}) {
+  const validRequestId = validateRequestId(requestId);
+  const attemptRef = db.collection("paymentAttempts").doc(validRequestId);
+  const reservationRef = db.collection("stockReservations").doc(validRequestId);
+
+  return db.runTransaction(async (transaction) => {
+    const [attemptSnapshot, reservationSnapshot] = await Promise.all([
+      transaction.get(attemptRef),
+      transaction.get(reservationRef),
+    ]);
+
+    if (!reservationSnapshot.exists) {
+      return { released: false, reason: "not_found" };
+    }
+
+    const reservation = reservationSnapshot.data() || {};
+    if (reservation.status !== "reserved") {
+      return { released: false, reason: reservation.status || "not_reserved" };
+    }
+
+    if (stripeCheckoutSessionId) {
+      const reservedSessionId = reservation.stripeCheckoutSessionId || null;
+      const attemptSessionId = attemptSnapshot.exists
+        ? attemptSnapshot.data()?.stripeCheckoutSessionId || null
+        : null;
+
+      if (
+        (reservedSessionId && reservedSessionId !== stripeCheckoutSessionId) ||
+        (attemptSessionId && attemptSessionId !== stripeCheckoutSessionId)
+      ) {
+        return { released: false, reason: "session_mismatch" };
+      }
+    }
+
+    const items = Array.isArray(reservation.items) ? reservation.items : [];
+    const refs = items.map((item) =>
+      db.collection("produits").doc(String(item.productId))
+    );
+    const snapshots = refs.length ? await transaction.getAll(...refs) : [];
+
+    for (let i = 0; i < snapshots.length; i += 1) {
+      const item = items[i];
+      const snapshot = snapshots[i];
+      const reserved = Number(snapshot.data()?.stockReserve ?? 0);
+      const quantity = Number(item.quantity);
+
+      if (
+        !snapshot.exists ||
+        !Number.isSafeInteger(reserved) ||
+        !Number.isSafeInteger(quantity) ||
+        quantity <= 0 ||
+        reserved < quantity
+      ) {
+        fail(
+          `Réservation de stock incohérente pour ${item.productId}.`,
+          "STOCK_RESERVATION_INCONSISTENT"
+        );
+      }
+    }
+
+    for (let i = 0; i < snapshots.length; i += 1) {
+      const reserved = Number(snapshots[i].data()?.stockReserve ?? 0);
+      transaction.update(refs[i], {
+        stockReserve: reserved - Number(items[i].quantity),
+        updatedAt: Timestamp.now(),
+      });
+    }
+
+    transaction.update(reservationRef, {
+      status: "released",
+      releaseReason: reason,
+      releasedAt: Timestamp.now(),
+      updatedAt: Timestamp.now(),
+    });
+
+    if (attemptSnapshot.exists) {
+      transaction.update(attemptRef, {
+        stockReserved: false,
+        stockReservationStatus: "released",
+        updatedAt: Timestamp.now(),
+      });
+    }
+
+    return { released: true };
+  });
+}
+
+
+async function markCheckoutAsyncPaymentFailed({ requestId, stripeCheckoutSessionId }) {
+  const validRequestId = validateRequestId(requestId);
+  const sessionId = requiredText(stripeCheckoutSessionId, "Session Stripe");
+  const attemptRef = db.collection("paymentAttempts").doc(validRequestId);
+  const reservationRef = db.collection("stockReservations").doc(validRequestId);
+
+  return db.runTransaction(async (transaction) => {
+    const [attemptSnapshot, reservationSnapshot] = await Promise.all([
+      transaction.get(attemptRef),
+      transaction.get(reservationRef),
+    ]);
+
+    if (!attemptSnapshot.exists) return { failed: false, reason: "attempt_not_found" };
+
+    const attempt = attemptSnapshot.data() || {};
+    if (attempt.stripeCheckoutSessionId !== sessionId) {
+      return { failed: false, reason: "session_mismatch" };
+    }
+
+    if (attempt.status === "failed") {
+      if (!reservationSnapshot.exists) {
+        fail("Réservation de stock introuvable après l'échec du paiement.", "STOCK_RESERVATION_NOT_FOUND");
+      }
+      const reservation = reservationSnapshot.data() || {};
+      if (reservation.stripeCheckoutSessionId !== sessionId) {
+        return { failed: false, reason: "session_mismatch" };
+      }
+      if (reservation.status !== "released") {
+        fail("Réservation de stock incohérente après l'échec du paiement.", "STOCK_RESERVATION_INCONSISTENT");
+      }
+      return { failed: false, reason: "already_failed" };
+    }
+
+    if (attempt.status !== "awaiting_payment") {
+      return { failed: false, reason: attempt.status || "status_not_eligible" };
+    }
+    if (!reservationSnapshot.exists) {
+      fail("Réservation de stock introuvable lors de l'échec du paiement.", "STOCK_RESERVATION_NOT_FOUND");
+    }
+
+    const reservation = reservationSnapshot.data() || {};
+    if (reservation.status !== "reserved") {
+      fail("La réservation de stock n'est plus active.", "STOCK_RESERVATION_NOT_ACTIVE");
+    }
+    if (reservation.stripeCheckoutSessionId !== sessionId) {
+      return { failed: false, reason: "session_mismatch" };
+    }
+    if (!stockReservationMatchesOrder(reservation, attempt.orderData)) {
+      fail("La réservation de stock ne correspond pas à la commande.", "STOCK_RESERVATION_INCONSISTENT");
+    }
+
+    const items = reservation.items;
+    const refs = items.map((item) => db.collection("produits").doc(String(item.productId)));
+    const snapshots = refs.length ? await transaction.getAll(...refs) : [];
+
+    for (let i = 0; i < snapshots.length; i += 1) {
+      const reserved = Number(snapshots[i].data()?.stockReserve ?? 0);
+      const quantity = Number(items[i].quantity);
+      if (!snapshots[i].exists || !Number.isSafeInteger(reserved)
+          || !Number.isSafeInteger(quantity) || quantity <= 0 || reserved < quantity) {
+        fail(`Réservation de stock incohérente pour ${items[i].productId}.`, "STOCK_RESERVATION_INCONSISTENT");
+      }
+    }
+
+    const now = Timestamp.now();
+    for (let i = 0; i < snapshots.length; i += 1) {
+      transaction.update(refs[i], {
+        stockReserve: Number(snapshots[i].data()?.stockReserve ?? 0) - Number(items[i].quantity),
+        updatedAt: now,
+      });
+    }
+
+    transaction.update(reservationRef, {
+      status: "released",
+      releaseReason: "checkout_async_payment_failed",
+      releasedAt: now,
+      updatedAt: now,
+    });
+    transaction.update(attemptRef, {
+      status: "failed",
+      failureAt: now,
+      failureReason: "checkout_async_payment_failed",
+      stockReserved: false,
+      stockReservationStatus: "released",
+      updatedAt: now,
+    });
+
+    return { failed: true, reason: "released" };
+  });
+}
+
 async function finalizePaidOrder({ requestId, transactionId, paidAt = null, stripeCheckoutSessionId = null }) {
   const validRequestId = validateRequestId(requestId);
   const cleanTransactionId = requiredText(transactionId, "Référence de transaction");
@@ -372,17 +689,46 @@ async function finalizePaidOrder({ requestId, transactionId, paidAt = null, stri
           fail("La commande payée ne correspond pas à la tentative de paiement.", "PAID_ORDER_INCONSISTENT");
         }
 
+        const stockReservationRef = db.collection("stockReservations").doc(validRequestId);
+        const stockReservationSnapshot = await transaction.get(stockReservationRef);
+
+        if (stockReservationSnapshot.exists) {
+          const stockReservation = stockReservationSnapshot.data() || {};
+
+          if (
+            stockReservation.status !== "consumed" ||
+            !stockReservationMatchesOrder(stockReservation, attempt.orderData) ||
+            (stockReservation.stripeCheckoutSessionId &&
+              stockReservation.stripeCheckoutSessionId !== payment.checkoutSessionId)
+          ) {
+            fail(
+              "La réservation de stock ne correspond pas à la commande déjà payée.",
+              "STOCK_RESERVATION_INCONSISTENT"
+            );
+          }
+        }
+
         transaction.update(attemptRef, {
           status: "paid",
           paymentTransactionId: existingOrder.paiement.transactionId || cleanTransactionId,
           stripeCheckoutSessionId: stripeCheckoutSessionId || existingOrder.paiement.checkoutSessionId || attempt.stripeCheckoutSessionId || null,
           paidAt: existingOrder.paiement.paidAt || paidAt || Timestamp.now(),
-          stockReserved: true,
+          stockReserved: false,
+          stockReservationStatus: "consumed",
           updatedAt: Timestamp.now(),
         });
         return { idempotent: true, commandeId, numeroCommande: String(attempt.numeroCommande || existingOrder.numeroCommande || "") };
       }
       fail("Une commande existe déjà pour cette tentative sans paiement Stripe confirmé.", "ORDER_ALREADY_EXISTS");
+    }
+
+    const stockReservationRef = db.collection("stockReservations").doc(validRequestId);
+    const stockReservationSnapshot = await transaction.get(stockReservationRef);
+    const hasActiveStockReservation = stockReservationSnapshot.exists
+      && stockReservationSnapshot.data()?.status === "reserved";
+
+    if (stockReservationSnapshot.exists && !hasActiveStockReservation) {
+      fail("La réservation de stock n'est plus active.", "STOCK_RESERVATION_NOT_ACTIVE");
     }
 
     const requirements = requiredStockByProduct(attempt.orderData);
@@ -410,12 +756,22 @@ const stockTargets = stockEntries.map(([productId, needed]) => ({
         );
       }
 
-      const available = Number(snapshot.data()?.stockDisponible);
+      const data = snapshot.data() || {};
+      const available = Number(data.stockDisponible);
+      const reserved = Number(data.stockReserve ?? 0);
 
       if (!Number.isInteger(available) || available < target.needed) {
         fail(
           `Stock insuffisant pour ${target.productId} lors de la finalisation.`,
           "INSUFFICIENT_STOCK_AFTER_PAYMENT"
+        );
+      }
+
+      if (hasActiveStockReservation &&
+          (!Number.isInteger(reserved) || reserved < target.needed)) {
+        fail(
+          `Réservation de stock insuffisante pour ${target.productId}.`,
+          "STOCK_RESERVATION_INCONSISTENT"
         );
       }
     }
@@ -474,20 +830,35 @@ const stockTargets = stockEntries.map(([productId, needed]) => ({
 
     for (let i = 0; i < stockSnapshots.length; i += 1) {
       const target = stockTargets[i];
-      const current = Number(stockSnapshots[i].data().stockDisponible);
-
-      transaction.update(stockRefs[i], {
+      const data = stockSnapshots[i].data() || {};
+      const current = Number(data.stockDisponible);
+      const update = {
         stockDisponible: current - target.needed,
         updatedAt: Timestamp.now()
+      };
+
+      if (hasActiveStockReservation) {
+        update.stockReserve = Number(data.stockReserve ?? 0) - target.needed;
+      }
+
+      transaction.update(stockRefs[i], update);
+    }
+
+    if (hasActiveStockReservation) {
+      transaction.update(stockReservationRef, {
+        status: "consumed",
+        consumedAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
       });
     }
 
     transaction.update(attemptRef, {
       status: "paid",
+      stockReserved: false,
+      stockReservationStatus: hasActiveStockReservation ? "consumed" : "legacy_consumed",
       paymentTransactionId: cleanTransactionId,
       stripeCheckoutSessionId: stripeCheckoutSessionId || attempt.stripeCheckoutSessionId || null,
       paidAt: paidAtValue,
-      stockReserved: true,
       updatedAt: Timestamp.now(),
     });
 
@@ -626,9 +997,11 @@ async function finalizeFreeOrder({ requestId }) {
         fail(`${target.productId} introuvable lors de la finalisation.`, "STOCK_PRODUCT_NOT_FOUND");
       }
 
-      const available = Number(snapshot.data()?.stockDisponible);
-
-      if (!Number.isInteger(available) || available < target.needed) {
+      const stockData = snapshot.data() || {};
+      const available = Number(stockData.stockDisponible);
+      const reserved = Number(stockData.stockReserve ?? 0);
+      if (!Number.isInteger(available) || !Number.isInteger(reserved)
+          || available - reserved < target.needed) {
         fail(`Stock insuffisant pour ${target.productId}.`, "INSUFFICIENT_STOCK_AFTER_PAYMENT");
       }
     }
@@ -697,7 +1070,8 @@ async function finalizeFreeOrder({ requestId }) {
     transaction.update(attemptRef, {
       status: "free",
       paidAt: now,
-      stockReserved: true,
+      stockReserved: false,
+      stockReservationStatus: "consumed_without_reservation",
       updatedAt: now,
     });
 
@@ -741,6 +1115,9 @@ module.exports = {
   buildOrderData,
   createPendingPaymentAttempt,
   finalizePaidOrder,
+  markCheckoutAsyncPaymentFailed,
+  reserveOrderStock,
+  releaseOrderStockReservation,
   finalizeFreeOrder,
   attachInvoiceToOrder,
 };

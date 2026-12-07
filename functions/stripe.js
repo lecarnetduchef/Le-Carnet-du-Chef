@@ -1,10 +1,11 @@
 const Stripe = require("stripe");
 const crypto = require("crypto");
-const { getFirestore, Timestamp } = require("firebase-admin/firestore");
+const { getFirestore, Timestamp, FieldValue } = require("firebase-admin/firestore");
 const { getFunctions } = require("firebase-admin/functions");
 const { validateRequestId } = require("./idempotency");
-const { handleExpiredCheckoutReservation } = require("./promotionAdmin");
-const { finalizePaidOrder, OrderCreationError, attachInvoiceToOrder } = require("./order");
+const { handleExpiredCheckoutReservation, releasePromotionReservation } = require("./promotionAdmin");
+const { stripeObjectId, summarizeRefunds, selectRefundForRetry, listAllRefunds } = require("./refundReconciliation");
+const { finalizePaidOrder, releaseOrderStockReservation, markCheckoutAsyncPaymentFailed, OrderCreationError, attachInvoiceToOrder } = require("./order");
 
 const db = getFirestore();
 const SITE_URL = process.env.SITE_URL || "https://lecarnetduchef.fr";
@@ -27,7 +28,41 @@ function emailConfig() {
   return { apiKey, from };
 }
 
-async function createCheckoutSession({ requestId, paymentAttempt }) {
+async function enqueueCheckoutRecovery({ requestId }) {
+  await getFunctions()
+    .taskQueue("locations/europe-west6/functions/expirePromotionReservation")
+    .enqueue({
+      requestId,
+      phase: "checkout_recovery"
+    }, {
+      scheduleDelaySeconds: 60,
+      dispatchDeadlineSeconds: 60
+    });
+}
+
+async function recoverCheckoutSession({ requestId, existingStripeSession = null }) {
+  const validRequestId = validateRequestId(requestId);
+  const attemptRef = db.collection("paymentAttempts").doc(validRequestId);
+  const snap = await attemptRef.get();
+
+  if (!snap.exists) throw new Error("Tentative introuvable pour la reprise Checkout.");
+
+  const attempt = snap.data() || {};
+  if (attempt.status === "paid" || attempt.status === "refunded") {
+    return { recovered: false, reason: attempt.status };
+  }
+  if (attempt.status !== "awaiting_payment") {
+    return { recovered: false, reason: "attempt_not_payable" };
+  }
+
+  return createCheckoutSession({
+    requestId: validRequestId,
+    paymentAttempt: attempt,
+    existingStripeSession
+  });
+}
+
+async function createCheckoutSession({ requestId, paymentAttempt, existingStripeSession = null }) {
   const validRequestId = validateRequestId(requestId);
   const attemptRef = db.collection("paymentAttempts").doc(validRequestId);
   const snap = await attemptRef.get();
@@ -39,34 +74,88 @@ async function createCheckoutSession({ requestId, paymentAttempt }) {
   if (attempt.status === "refunded") return { checkoutUrl: null, stripeCheckoutSessionId: attempt.stripeCheckoutSessionId || null, alreadyRefunded: true };
   if (attempt.status !== "awaiting_payment") throw new Error("La tentative de paiement n'est pas prête pour Stripe.");
   if (attempt.checkoutUrl && attempt.stripeCheckoutSessionId) {
+    const stripe = getStripe();
+    const session = existingStripeSession
+      || await stripe.checkout.sessions.retrieve(attempt.stripeCheckoutSessionId);
+
+    if (session.status === "complete") {
+      const completion = await handleCheckoutCompleted(session);
+      return {
+        checkoutUrl: attempt.checkoutUrl,
+        stripeCheckoutSessionId: attempt.stripeCheckoutSessionId,
+        alreadyCreated: true,
+        alreadyCompleted: true,
+        completion
+      };
+    }
+
+    if (session.status !== "open" && session.status !== "expired") {
+      throw new Error("État de session Stripe inconnu : réservation conservée.");
+    }
+
+    const stockReservationRef = db.collection("stockReservations").doc(validRequestId);
+    const stockReservationSnap = await stockReservationRef.get();
+
+    if (!stockReservationSnap.exists) {
+      throw new Error("Réservation de stock introuvable : aucune libération automatique possible.");
+    }
+
+    const stockReservation = stockReservationSnap.data() || {};
+    if (stockReservation.status !== "reserved") {
+      throw new Error("La réservation de stock n'est plus active : intervention requise.");
+    }
+    if (stockReservation.stripeCheckoutSessionId &&
+        stockReservation.stripeCheckoutSessionId !== session.id) {
+      throw new Error("Une autre session Stripe est associée à la réservation de stock.");
+    }
+
+    const expiresAt = stockReservation.expiresAt?.toMillis?.()
+      || (Number(session.created) * 1000 + 10 * 60 * 1000);
+
+    await stockReservationRef.update({
+      stripeCheckoutSessionId: session.id,
+      expiresAt: Timestamp.fromMillis(expiresAt),
+      updatedAt: Timestamp.now()
+    });
+
     const reservationRef = db.collection("promotionReservations").doc(validRequestId);
     const reservationSnap = await reservationRef.get();
 
     if (reservationSnap.exists) {
       const reservation = reservationSnap.data() || {};
-
-      if (reservation.status !== "reserved" || reservation.phase !== "checkout") {
-        throw new Error("La réservation promotionnelle n'est plus active. Vérifiez à nouveau votre code.");
+      if (reservation.status !== "reserved") {
+        throw new Error("La réservation promotionnelle n'est plus active : intervention requise.");
+      }
+      if (reservation.stripeCheckoutSessionId &&
+          reservation.stripeCheckoutSessionId !== session.id) {
+        throw new Error("Une autre session Stripe est associée à la réservation promotionnelle.");
       }
 
-      if (reservation.status === "reserved" && reservation.phase === "checkout") {
-        const expiresAt = reservation.expiresAt?.toMillis?.();
-
-        if (!expiresAt || reservation.stripeCheckoutSessionId !== attempt.stripeCheckoutSessionId) {
-          throw new Error("État de réservation incompatible avec la session Stripe existante.");
-        }
-
-        await enqueuePromotionCheckoutExpiry({
-          requestId: validRequestId,
-          expiresAt,
-          stripeCheckoutSessionId: attempt.stripeCheckoutSessionId
-        });
-      }
+      await reservationRef.update({
+        phase: "checkout",
+        stripeCheckoutSessionId: session.id,
+        expiresAt: Timestamp.fromMillis(expiresAt),
+        updatedAt: Timestamp.now()
+      });
     }
 
+    if (session.status === "expired") {
+      return expirePromotionCheckoutSession({
+        requestId: validRequestId,
+        expiresAt,
+        stripeCheckoutSessionId: session.id
+      });
+    }
+
+    await enqueuePromotionCheckoutExpiry({
+      requestId: validRequestId,
+      expiresAt,
+      stripeCheckoutSessionId: session.id
+    });
+
     return {
-      checkoutUrl: attempt.checkoutUrl,
-      stripeCheckoutSessionId: attempt.stripeCheckoutSessionId,
+      checkoutUrl: session.url || attempt.checkoutUrl,
+      stripeCheckoutSessionId: session.id,
       alreadyCreated: true
     };
   }
@@ -140,7 +229,7 @@ async function createCheckoutSession({ requestId, paymentAttempt }) {
     invoice_creation: {
       enabled: true,
       invoice_data: {
-        description: `Commande ${String(paymentAttempt.numeroCommande || paymentAttempt.commandeId)}`,
+        description: `Commande ${String(attempt.numeroCommande || attempt.commandeId)}`,
         metadata: {
           requestId: validRequestId,
           commandeId: String(paymentAttempt.commandeId),
@@ -169,29 +258,51 @@ async function createCheckoutSession({ requestId, paymentAttempt }) {
     updatedAt: Timestamp.now()
   });
 
+  const expiresAt = Number(session.created) * 1000 + 10 * 60 * 1000;
+
+  const stockReservationRef = db.collection("stockReservations").doc(validRequestId);
+  const stockReservationSnap = await stockReservationRef.get();
+
+  if (!stockReservationSnap.exists) {
+    throw new Error("Réservation de stock introuvable après création de la session Stripe.");
+  }
+
+  const stockReservation = stockReservationSnap.data() || {};
+
+  if (stockReservation.status !== "reserved") {
+    throw new Error("La réservation de stock n'est plus active après création de la session Stripe.");
+  }
+
+  await stockReservationRef.update({
+    stripeCheckoutSessionId: session.id,
+    expiresAt: Timestamp.fromMillis(expiresAt),
+    updatedAt: Timestamp.now()
+  });
+
   const reservationRef = db.collection("promotionReservations").doc(validRequestId);
   const reservationSnap = await reservationRef.get();
 
   if (reservationSnap.exists) {
     const reservation = reservationSnap.data() || {};
 
-    if (reservation.status === "reserved") {
-      const expiresAt = Number(session.created) * 1000 + 10 * 60 * 1000;
-
-      await reservationRef.update({
-        phase: "checkout",
-        expiresAt: Timestamp.fromMillis(expiresAt),
-        stripeCheckoutSessionId: session.id,
-        updatedAt: Timestamp.now()
-      });
-
-      await enqueuePromotionCheckoutExpiry({
-        requestId: validRequestId,
-        expiresAt,
-        stripeCheckoutSessionId: session.id
-      });
+    if (reservation.status !== "reserved") {
+      throw new Error("La réservation promotionnelle n'est plus active.");
     }
+
+    await reservationRef.update({
+      phase: "checkout",
+      expiresAt: Timestamp.fromMillis(expiresAt),
+      stripeCheckoutSessionId: session.id,
+      updatedAt: Timestamp.now()
+    });
   }
+
+  // Cette expiration concerne toutes les commandes, avec ou sans code promo.
+  await enqueuePromotionCheckoutExpiry({
+    requestId: validRequestId,
+    expiresAt,
+    stripeCheckoutSessionId: session.id
+  });
 
   return { checkoutUrl: session.url, stripeCheckoutSessionId: session.id, alreadyCreated: false };
 }
@@ -246,7 +357,7 @@ async function enqueuePromotionCheckoutExpiry({ requestId, expiresAt, stripeChec
     }
 
     const error = new Error(
-      "La session Stripe a été fermée après un incident de programmation. Vérifiez à nouveau votre code promotionnel."
+      "La session Stripe a été fermée après un incident de programmation. Vous pouvez recommencer votre commande."
     );
     error.code = "PROMOTION_CHECKOUT_CLOSED_AFTER_SCHEDULING_FAILURE";
     throw error;
@@ -260,19 +371,20 @@ async function expirePromotionCheckoutSession({ requestId, expiresAt, stripeChec
     throw new Error("Identifiant de session Stripe manquant pour l'expiration.");
   }
 
-  const reservationRef = db.collection("promotionReservations").doc(validRequestId);
-  const reservationSnap = await reservationRef.get();
+  const stockReservationRef = db.collection("stockReservations").doc(validRequestId);
+  const stockReservationSnap = await stockReservationRef.get();
 
-  if (!reservationSnap.exists) return { expired: false, reason: "reservation_not_found" };
+  if (!stockReservationSnap.exists) {
+    return { expired: false, reason: "stock_reservation_not_found" };
+  }
 
-  const reservation = reservationSnap.data() || {};
-  const currentExpiry = reservation.expiresAt?.toMillis?.();
+  const stockReservation = stockReservationSnap.data() || {};
+  const currentExpiry = stockReservation.expiresAt?.toMillis?.();
 
   if (
-    reservation.status !== "reserved" ||
-    reservation.phase !== "checkout" ||
+    stockReservation.status !== "reserved" ||
     currentExpiry !== Number(expiresAt) ||
-    reservation.stripeCheckoutSessionId !== stripeCheckoutSessionId
+    stockReservation.stripeCheckoutSessionId !== stripeCheckoutSessionId
   ) {
     return { expired: false, reason: "reservation_changed" };
   }
@@ -302,10 +414,22 @@ async function expirePromotionCheckoutSession({ requestId, expiresAt, stripeChec
   }
 
   if (session.status === "expired") {
-    return handleExpiredCheckoutReservation({
+    const stockResult = await releaseOrderStockReservation({
+      requestId: validRequestId,
+      stripeCheckoutSessionId,
+      reason: "checkout_expired"
+    });
+
+    const promotionResult = await handleExpiredCheckoutReservation({
       requestId: validRequestId,
       stripeCheckoutSessionId
     });
+
+    return {
+      ...promotionResult,
+      stockReleased: stockResult.released === true,
+      stockReleaseReason: stockResult.reason || null
+    };
   }
 
   return { expired: false, reason: "session_not_expired", status: session.status };
@@ -766,6 +890,7 @@ async function sendPaymentReceivedNotificationEmail({ factureId, facture }) {
   }
 }
 
+
 async function handleCheckoutCompleted(session) {
   if (session.payment_status !== "paid") return { handled: false, paymentStatus: session.payment_status || null };
   const metadata = session.metadata || {};
@@ -804,9 +929,25 @@ async function handleCheckoutCompleted(session) {
     result = await finalizePaidOrder({ requestId, transactionId, paidAt: Timestamp.now(), stripeCheckoutSessionId: session.id });
   } catch (error) {
     if (error instanceof OrderCreationError && error.code === "INSUFFICIENT_STOCK_AFTER_PAYMENT") {
-      const paiementId = await upsertStripePayment({ session, transactionId, status: "rembourse" });
-      await refundPaidCheckout({ session, requestId, reason: "stock_insuffisant_apres_paiement", paiementId });
-      return { handled: true, type: "commande", paiementId, refunded: true, reason: "INSUFFICIENT_STOCK_AFTER_PAYMENT" };
+      const paiementId = await upsertStripePayment({ session, transactionId, status: "paye" });
+      const refundResult = await refundPaidCheckout({
+        session,
+        requestId,
+        reason: "stock_insuffisant_apres_paiement",
+        paiementId
+      });
+
+      return {
+        handled: true,
+        type: "commande",
+        paiementId,
+        refunded: refundResult.paymentStatus === "rembourse",
+        refundPending: refundResult.refundStatus === "pending",
+        refundFailed: refundResult.refundStatus === "failed",
+        refundStatus: refundResult.refundStatus,
+        refundAmountCentimes: refundResult.refundAmountCentimes,
+        reason: "INSUFFICIENT_STOCK_AFTER_PAYMENT"
+      };
     }
     throw error;
   }
@@ -853,21 +994,88 @@ async function handleCheckoutCompleted(session) {
 }
 
 async function refundPaidCheckout({ session, requestId, reason, paiementId = null }) {
-  const paymentIntentId = requiredText(String(session.payment_intent || ""), "Paiement Stripe");
-  const existing = await db.collection("remboursements").where("stripePaymentIntentId", "==", paymentIntentId).limit(1).get();
-  if (!existing.empty) return;
-  const refund = await getStripe().refunds.create({ payment_intent: paymentIntentId, reason: "requested_by_customer", metadata: { requestId, reason, type: "commande", paiementId: paiementId || "" } }, { idempotencyKey: `stock-refund-${paymentIntentId}` });
-  await db.collection("remboursements").doc(refund.id).set({ paiementId: paiementId || null, provider: "stripe", stripeRefundId: refund.id, stripePaymentIntentId: paymentIntentId, commandeId: session.metadata?.commandeId || null, devisId: null, type: "commande", statut: refund.status === "succeeded" ? "rembourse" : refund.status === "failed" ? "echec" : "en_attente", montantCentimes: refund.amount || session.amount_total || 0, devise: String(refund.currency || session.currency || "eur").toUpperCase(), motif: reason, createdAt: Timestamp.now(), updatedAt: Timestamp.now() });
-  await db.collection("paymentAttempts").doc(requestId).set({ status: "refunded", refundReason: reason, refundedAt: Timestamp.now(), updatedAt: Timestamp.now() }, { merge: true });
-  if (paiementId) await db.collection("paiements").doc(paiementId).set({ statut: "rembourse", refundAmountCentimes: refund.amount || session.amount_total || 0, refundStatus: refund.status, refundedAt: Timestamp.now(), updatedAt: Timestamp.now() }, { merge: true });
+  const paymentIntentId = stripeObjectId(session.payment_intent);
+  if (!paymentIntentId) {
+    throw new Error("Identifiant PaymentIntent Stripe manquant pour le remboursement.");
+  }
+
+  const stripe = getStripe();
+  const existing = await listAllRefunds(stripe.refunds, paymentIntentId);
+
+  const refund = selectRefundForRetry(existing, requestId);
+
+  if (!refund && existing.length > 1) {
+    await reconcileStripeRefunds({
+      paymentIntentId,
+      fallbackRefunds: existing,
+      requestId,
+      paiementId
+    });
+    throw new Error("Plusieurs remboursements Stripe existent. Réconciliation requise avant toute nouvelle tentative.");
+  }
+
+  if (refund && !["failed", "canceled"].includes(refund.status)) {
+    const result = await reconcileStripeRefunds({
+      paymentIntentId,
+      fallbackRefunds: existing,
+      requestId,
+      paiementId
+    });
+
+    return {
+      refundId: refund.id,
+      refundStatus: result.refundStatus,
+      paymentStatus: result.paymentStatus,
+      refundAmountCentimes: result.refundAmountCentimes
+    };
+  }
+
+  // Un remboursement échoué ou annulé peut être retenté.
+  // La clé évolue avec le nombre de tentatives déjà présentes chez Stripe.
+  const retryNumber = existing.length;
+  const createdRefund = await stripe.refunds.create({
+    payment_intent: paymentIntentId,
+    reason: "requested_by_customer",
+    metadata: {
+      requestId,
+      reason,
+      type: "commande",
+      paiementId: paiementId || ""
+    }
+  }, {
+    idempotencyKey: `stock-refund-${paymentIntentId}-${requestId}-${retryNumber}`
+  });
+
+  const result = await reconcileStripeRefunds({
+    paymentIntentId,
+    fallbackRefunds: [...existing, createdRefund],
+    requestId,
+    paiementId
+  });
+
+  return {
+    refundId: createdRefund.id,
+    refundStatus: result.refundStatus,
+    paymentStatus: result.paymentStatus,
+    refundAmountCentimes: result.refundAmountCentimes
+  };
 }
 
 async function handlePaymentFailure(paymentIntent) {
   const requestId = paymentIntent.metadata?.requestId;
   if (!requestId) return { handled: false };
+
   const validRequestId = validateRequestId(requestId);
-  await db.collection("paymentAttempts").doc(validRequestId).set({ status: "failed", paymentTransactionId: String(paymentIntent.id), stripePaymentIntentId: String(paymentIntent.id), failureAt: Timestamp.now(), updatedAt: Timestamp.now() }, { merge: true });
-  return { handled: true, requestId: validRequestId };
+  await db.collection("paymentAttempts").doc(validRequestId).set({
+    lastPaymentFailureAt: Timestamp.now(),
+    lastPaymentFailureCode: paymentIntent.last_payment_error?.code || null,
+    lastPaymentFailureMessage: paymentIntent.last_payment_error?.message || null,
+    paymentTransactionId: String(paymentIntent.id),
+    stripePaymentIntentId: String(paymentIntent.id),
+    updatedAt: Timestamp.now()
+  }, { merge: true });
+
+  return { handled: true, requestId: validRequestId, retryable: true };
 }
 
 async function handleCheckoutExpired(session) {
@@ -875,11 +1083,53 @@ async function handleCheckoutExpired(session) {
   if (!requestId) return { handled: false };
 
   const validRequestId = validateRequestId(requestId);
-
-  return handleExpiredCheckoutReservation({
+  const stockResult = await releaseOrderStockReservation({
     requestId: validRequestId,
-    stripeCheckoutSessionId: session.id,
+    reason: "checkout_expired",
+    stripeCheckoutSessionId: session.id
   });
+
+  const promotionResult = await handleExpiredCheckoutReservation({
+    requestId: validRequestId,
+    stripeCheckoutSessionId: session.id
+  });
+
+  return {
+    handled: true,
+    requestId: validRequestId,
+    stockReleased: stockResult.released === true,
+    stockReleaseReason: stockResult.reason || null,
+    promotion: promotionResult || null
+  };
+}
+
+async function handleCheckoutAsyncPaymentFailed(session) {
+  const requestId = session.metadata?.requestId || session.client_reference_id;
+  if (!requestId) return { handled: false };
+
+  const validRequestId = validateRequestId(requestId);
+  const failureResult = await markCheckoutAsyncPaymentFailed({
+    requestId: validRequestId,
+    stripeCheckoutSessionId: session.id
+  });
+
+  let promotionResult = null;
+  if (failureResult.failed || failureResult.reason === "already_failed") {
+    promotionResult = await handleExpiredCheckoutReservation({
+      requestId: validRequestId,
+      stripeCheckoutSessionId: session.id,
+      terminalStatus: "failed"
+    });
+  }
+
+  return {
+    handled: true,
+    requestId: validRequestId,
+    failureRecorded: failureResult.failed === true,
+    failureReason: failureResult.reason || null,
+    stockReleased: failureResult.failed === true,
+    promotion: promotionResult
+  };
 }
 
 async function handleInvoicePaid(invoice) {
@@ -1058,6 +1308,141 @@ async function retryPendingStripeInvoiceEmails() {
   return result;
 }
 
+
+async function retryPendingCheckoutSessions() {
+  const snapshot = await db.collection("paymentAttempts")
+    .where("status", "==", "awaiting_payment")
+    .get();
+
+  const result = { scanned: snapshot.docs.length, recovered: 0, expired: 0, skipped: 0, failed: 0 };
+  const retryBefore = Date.now() - 2 * 60 * 1000;
+
+  for (const document of snapshot.docs) {
+    const requestId = document.id;
+    const attempt = document.data() || {};
+
+    if (attempt.stockReserved !== true) {
+      result.skipped++;
+      continue;
+    }
+
+    const updatedAt = attempt.updatedAt?.toMillis?.()
+      ?? (attempt.updatedAt instanceof Date ? attempt.updatedAt.getTime() : 0);
+
+    if (updatedAt && updatedAt > retryBefore) {
+      result.skipped++;
+      continue;
+    }
+
+    try {
+      const reservationSnap = await db.collection("stockReservations").doc(requestId).get();
+
+      if (!reservationSnap.exists) {
+        result.skipped++;
+        continue;
+      }
+
+      const reservation = reservationSnap.data() || {};
+
+      if (reservation.status !== "reserved") {
+        result.skipped++;
+        continue;
+      }
+
+      const reservationExpiry = reservation.expiresAt?.toMillis?.()
+        ?? (reservation.expiresAt instanceof Date ? reservation.expiresAt.getTime() : 0);
+
+      const reservationSessionId = reservation.stripeCheckoutSessionId || null;
+      const attemptSessionId = attempt.stripeCheckoutSessionId || null;
+
+      if (
+        reservationSessionId &&
+        attemptSessionId &&
+        reservationSessionId !== attemptSessionId
+      ) {
+        throw new Error("Identifiants de session Stripe contradictoires : réservation conservée.");
+      }
+
+      const recoverySessionId = reservationSessionId || attemptSessionId;
+      let existingStripeSession = null;
+
+      if (recoverySessionId) {
+        const stripeSession = await getStripe().checkout.sessions.retrieve(recoverySessionId);
+        existingStripeSession = stripeSession;
+        if (stripeSession.status === "complete") {
+          if (stripeSession.payment_status === "paid") {
+            await handleCheckoutCompleted(stripeSession);
+            result.recovered++;
+          } else {
+            console.info(
+              `Checkout ${requestId} terminé, paiement asynchrone en attente : réservation conservée.`
+            );
+            result.skipped++;
+          }
+          continue;
+        }
+      }
+
+      if (reservationSessionId && reservationExpiry && reservationExpiry <= Date.now()) {
+        const expiration = await expirePromotionCheckoutSession({
+          requestId,
+          expiresAt: reservationExpiry,
+          stripeCheckoutSessionId: reservationSessionId
+        });
+
+        if (expiration.expired) result.expired++;
+        else result.skipped++;
+
+        continue;
+      }
+
+      const promotionReservationSnap = await db.collection("promotionReservations").doc(requestId).get();
+      const promotionReservation = promotionReservationSnap.exists
+        ? promotionReservationSnap.data() || {}
+        : null;
+      const promotionNeedsRepair = Boolean(
+        promotionReservation
+        && promotionReservation.status === "reserved"
+        && (
+          promotionReservation.phase !== "checkout"
+          || promotionReservation.stripeCheckoutSessionId !== attemptSessionId
+          || !promotionReservation.expiresAt
+        )
+      );
+      const attemptComplete = Boolean(attempt.checkoutUrl && attemptSessionId);
+      const reservationComplete = Boolean(reservationSessionId && reservationExpiry);
+
+      if (attemptComplete && reservationComplete && !promotionNeedsRepair) {
+        result.skipped++;
+        continue;
+      }
+
+      const recovery = await recoverCheckoutSession({
+        requestId,
+        existingStripeSession
+      });
+
+      if (recovery?.expired) {
+        result.expired++;
+      } else if (
+        recovery?.alreadyPaid ||
+        recovery?.alreadyCompleted ||
+        recovery?.checkoutUrl
+      ) {
+        result.recovered++;
+      } else {
+        result.skipped++;
+      }
+    } catch (error) {
+      result.failed++;
+      console.error(`Échec de reprise Checkout ${requestId} :`, error);
+    }
+  }
+
+  console.info("Reprise automatique des sessions Checkout terminée :", result);
+  return result;
+}
+
 async function getCheckoutStatus(sessionId) {
   const id = requiredText(sessionId, "Session Stripe");
   const session = await getStripe().checkout.sessions.retrieve(id);
@@ -1093,6 +1478,146 @@ async function getCheckoutStatus(sessionId) {
   const attempt = await db.collection("paymentAttempts").doc(validateRequestId(requestId)).get();
   const data = attempt.exists ? attempt.data() : null;
   return { status: data?.status === "paid" ? "paid" : session.payment_status || "unpaid", numeroCommande: data?.numeroCommande || null, commandeId: data?.status === "paid" ? data?.commandeId || null : null };
+}
+
+
+async function reconcileStripeRefunds({
+  paymentIntentId,
+  fallbackRefund = null,
+  fallbackRefunds = [],
+  requestId = null,
+  paiementId = null
+}) {
+  const cleanPaymentIntentId = stripeObjectId(paymentIntentId);
+  if (!cleanPaymentIntentId) {
+    throw new Error("Identifiant PaymentIntent Stripe invalide.");
+  }
+
+  let paymentSnapshot = await db.collection("paiements")
+    .where("stripePaymentIntentId", "==", cleanPaymentIntentId)
+    .limit(1).get();
+
+  if (paymentSnapshot.empty && paiementId) {
+    const direct = await db.collection("paiements").doc(String(paiementId)).get();
+    if (direct.exists) {
+      paymentSnapshot = { empty: false, docs: [direct] };
+    }
+  }
+
+  if (paymentSnapshot.empty) {
+    return { handled: false, reason: "PAYMENT_NOT_FOUND" };
+  }
+
+  const paymentDoc = paymentSnapshot.docs[0];
+  const paymentRef = paymentDoc.ref;
+  const payment = paymentDoc.data() || {};
+
+  const listedRefunds = await listAllRefunds(
+    getStripe().refunds,
+    cleanPaymentIntentId
+  );
+
+  const byId = new Map();
+  for (const item of [
+    ...listedRefunds,
+    ...(fallbackRefunds || []),
+    ...(fallbackRefund ? [fallbackRefund] : [])
+  ]) {
+    if (item?.id) byId.set(String(item.id), item);
+  }
+
+  const refunds = [...byId.values()];
+  if (!refunds.length) {
+    throw new Error("Aucun remboursement Stripe vérifiable pour ce paiement.");
+  }
+
+  const summary = summarizeRefunds(refunds, Number(payment.montantCentimes || 0));
+  const now = Timestamp.now();
+
+  for (const refund of refunds) {
+    const status = refund.status === "succeeded"
+      ? "rembourse"
+      : ["failed", "canceled"].includes(refund.status)
+        ? "echec"
+        : "en_attente";
+
+    await db.collection("remboursements").doc(String(refund.id)).set({
+      paiementId: paymentRef.id,
+      provider: "stripe",
+      stripeRefundId: String(refund.id),
+      stripeChargeId: stripeObjectId(refund.charge),
+      stripePaymentIntentId: cleanPaymentIntentId,
+      commandeId: payment.commandeId || null,
+      devisId: payment.devisId || null,
+      type: payment.type || "commande",
+      montantCentimes: Number(refund.amount || 0),
+      devise: String(refund.currency || "eur").toUpperCase(),
+      statut: status,
+      updatedAt: now,
+      refundedAt: status === "rembourse" ? now : FieldValue.delete()
+    }, { merge: true });
+  }
+
+  const effectivePaymentStatus = summary.paymentStatus || "paye";
+
+  const paymentUpdate = {
+    statut: effectivePaymentStatus,
+    refundAmountCentimes: summary.confirmed,
+    refundStatus: summary.refundStatus,
+    updatedAt: now
+  };
+  paymentUpdate.refundedAt = summary.confirmed > 0 ? now : FieldValue.delete();
+
+  await paymentRef.set(paymentUpdate, { merge: true });
+
+  if (payment.commandeId) {
+    await db.collection("commandes").doc(String(payment.commandeId)).set({
+      paiement: {
+        refundAmountCentimes: summary.confirmed,
+        refundStatus: summary.refundStatus,
+        statut: effectivePaymentStatus,
+        refundedAt: summary.confirmed > 0 ? now : FieldValue.delete()
+      },
+      updatedAt: now
+    }, { merge: true });
+  }
+
+  if (payment.devisId) {
+    await db.collection("devis").doc(String(payment.devisId)).set({
+      statut: effectivePaymentStatus,
+      updatedAt: now
+    }, { merge: true });
+  }
+
+  let attemptRef = requestId
+    ? db.collection("paymentAttempts").doc(String(requestId))
+    : null;
+
+  if (!attemptRef && payment.commandeId) {
+    const attempts = await db.collection("paymentAttempts")
+      .where("commandeId", "==", String(payment.commandeId))
+      .limit(1).get();
+    if (!attempts.empty) attemptRef = attempts.docs[0].ref;
+  }
+
+  if (attemptRef) {
+    const attemptUpdate = {
+      refundStatus: summary.refundStatus,
+      refundAmountCentimes: summary.confirmed,
+      updatedAt: now
+    };
+    if (summary.attemptStatus) attemptUpdate.status = summary.attemptStatus;
+    await attemptRef.set(attemptUpdate, { merge: true });
+  }
+
+  return {
+    handled: true,
+    type: "remboursement",
+    paymentStatus: summary.paymentStatus,
+    attemptStatus: summary.attemptStatus,
+    refundAmountCentimes: summary.confirmed,
+    refundStatus: summary.refundStatus
+  };
 }
 
 async function handleStripeWebhook(rawBody, signature) {
@@ -1154,33 +1679,34 @@ async function handleStripeWebhook(rawBody, signature) {
     let result;
     if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") result = await handleCheckoutCompleted(event.data.object);
     else if (event.type === "checkout.session.expired") result = await handleCheckoutExpired(event.data.object);
+    else if (event.type === "checkout.session.async_payment_failed") result = await handleCheckoutAsyncPaymentFailed(event.data.object);
     else if (event.type === "payment_intent.payment_failed") result = await handlePaymentFailure(event.data.object);
     else if (event.type === "invoice.paid") result = await handleInvoicePaid(event.data.object);
     else if (event.type === "charge.refunded") {
       const charge = event.data.object;
-      const paymentIntentId = charge.payment_intent ? String(charge.payment_intent) : null;
-      const snap = paymentIntentId ? await db.collection("paiements").where("stripePaymentIntentId", "==", paymentIntentId).limit(1).get() : { empty: true };
-      if (!snap.empty) {
-        const paymentRef = snap.docs[0].ref;
-        const payment = snap.docs[0].data() || {};
-        let refunds = Array.isArray(charge.refunds?.data) ? charge.refunds.data : [];
-        if (!refunds.length) {
-          try { const expanded = await getStripe().charges.retrieve(String(charge.id), { expand: ["refunds.data"] }); refunds = Array.isArray(expanded.refunds?.data) ? expanded.refunds.data : []; }
-          catch (error) { console.error("Impossible de récupérer les remboursements Stripe :", error); }
-        }
-        if (!refunds.length) refunds = [{ id: event.id, amount: Number(charge.amount_refunded || 0), currency: charge.currency, status: charge.refunded ? "succeeded" : "pending" }];
-        for (const refund of refunds) {
-          const refundStatus = refund.status === "succeeded" ? "rembourse" : refund.status === "failed" ? "echec" : "en_attente";
-          await db.collection("remboursements").doc(String(refund.id)).set({ paiementId: paymentRef.id, provider: "stripe", stripeRefundId: String(refund.id), stripeChargeId: charge.id, stripePaymentIntentId: paymentIntentId, commandeId: payment.commandeId || null, devisId: payment.devisId || null, type: payment.type || null, montantCentimes: Number(refund.amount || 0), devise: String(refund.currency || charge.currency || "eur").toUpperCase(), statut: refundStatus, updatedAt: Timestamp.now() }, { merge: true });
-        }
-        const refundSnap = await db.collection("remboursements").where("paiementId", "==", paymentRef.id).get();
-        const totalRefunded = refundSnap.docs.reduce((sum, item) => { const data = item.data() || {}; return ["echec", "annule"].includes(String(data.statut || "")) ? sum : sum + Number(data.montantCentimes || 0); }, 0);
-        const paymentStatus = totalRefunded >= Number(payment.montantCentimes || 0) ? "rembourse" : "rembourse_partiel";
-        await paymentRef.set({ statut: paymentStatus, refundAmountCentimes: totalRefunded, refundedAt: Timestamp.now(), updatedAt: Timestamp.now() }, { merge: true });
-        if (payment.commandeId) await db.collection("commandes").doc(String(payment.commandeId)).set({ paiement: { statut: paymentStatus, refundAmountCentimes: totalRefunded, refundedAt: Timestamp.now() }, updatedAt: Timestamp.now() }, { merge: true });
-        if (payment.devisId) await db.collection("devis").doc(String(payment.devisId)).set({ statut: paymentStatus === "rembourse" ? "rembourse" : "rembourse_partiel", updatedAt: Timestamp.now() }, { merge: true });
+      let refunds = Array.isArray(charge.refunds?.data) ? charge.refunds.data : [];
+
+      if (!refunds.length) {
+        const expanded = await getStripe().charges.retrieve(String(charge.id), {
+          expand: ["refunds.data"]
+        });
+        refunds = Array.isArray(expanded.refunds?.data) ? expanded.refunds.data : [];
       }
-      result = { handled: true, type: "remboursement" };
+
+      if (!refunds.length) {
+        throw new Error("Événement charge.refunded reçu sans détail de remboursement Stripe.");
+      }
+
+      result = await reconcileStripeRefunds({
+        paymentIntentId: charge.payment_intent,
+        fallbackRefunds: refunds
+      });
+    } else if (event.type === "refund.updated") {
+      const refund = event.data.object;
+      result = await reconcileStripeRefunds({
+        paymentIntentId: refund.payment_intent,
+        fallbackRefunds: [refund]
+      });
     } else result = { handled: false, eventType: event.type };
     await db.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(eventRef);
@@ -1219,4 +1745,4 @@ async function handleStripeWebhook(rawBody, signature) {
   }
 }
 
-module.exports = { createInvoiceCheckoutSession, createCheckoutSession, expirePromotionCheckoutSession, createQuoteCheckoutSession, getCheckoutStatus, handleStripeWebhook, sendNewOrderNotificationEmail, retryPendingStripeInvoiceEmails };
+module.exports = { createInvoiceCheckoutSession, createCheckoutSession, enqueueCheckoutRecovery, recoverCheckoutSession, expirePromotionCheckoutSession, createQuoteCheckoutSession, getCheckoutStatus, handleStripeWebhook, sendNewOrderNotificationEmail, retryPendingStripeInvoiceEmails, retryPendingCheckoutSessions };

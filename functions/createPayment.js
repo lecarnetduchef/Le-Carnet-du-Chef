@@ -9,8 +9,8 @@ const { getFormules, getProduits, getDessertsConfigurables, getCommandesConfig }
 const { validateCartIntent, validateScheduleIntent, ValidationError } = require("./validation");
 const { calculateValidatedOrder, PricingError } = require("./pricing");
 const { getDeliveryDistance } = require("./delivery");
-const { createPendingPaymentAttempt, finalizeFreeOrder, OrderCreationError } = require("./order");
-const { createCheckoutSession, sendNewOrderNotificationEmail } = require("./stripe");
+const { createPendingPaymentAttempt, reserveOrderStock, finalizeFreeOrder, OrderCreationError } = require("./order");
+const { createCheckoutSession, enqueueCheckoutRecovery, sendNewOrderNotificationEmail } = require("./stripe");
 const { validatePromotionCode, releasePromotionReservation } = require("./promotionAdmin");
 const { getFirestore } = require("firebase-admin/firestore");
 const db = getFirestore();
@@ -178,6 +178,18 @@ async function createPayment(request) {
       };
     }
 
+    stage = "stockReservation";
+    await reserveOrderStock({ requestId });
+    try {
+      await enqueueCheckoutRecovery({ requestId });
+    } catch (recoveryError) {
+      console.error("Programmation de la reprise Checkout impossible ; tentative immédiate :", {
+        requestId,
+        message: recoveryError?.message,
+        code: recoveryError?.code
+      });
+    }
+
     stage = "stripe";
     const checkout = await createCheckoutSession({ requestId, paymentAttempt });
     return {
@@ -195,7 +207,7 @@ async function createPayment(request) {
     if (
       promotionReservationRequested &&
       requestId &&
-      ["promotion", "pricing", "paymentAttempt"].includes(stage)
+      ["promotion", "pricing", "paymentAttempt", "stockReservation"].includes(stage)
     ) {
       try {
         await releasePromotionReservation(requestId);

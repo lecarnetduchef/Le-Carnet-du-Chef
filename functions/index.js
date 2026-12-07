@@ -16,7 +16,7 @@ if (!admin.apps.length) admin.initializeApp();
 const db = getFirestore();
 const { getFormules, getProduits, getDessertsConfigurables, getCommandesConfig } = require("./catalog");
 const { createPayment, CreatePaymentError } = require("./createPayment");
-const { createInvoiceCheckoutSession, createQuoteCheckoutSession, getCheckoutStatus, handleStripeWebhook, retryPendingStripeInvoiceEmails, expirePromotionCheckoutSession } = require("./stripe");
+const { createInvoiceCheckoutSession, createQuoteCheckoutSession, getCheckoutStatus, handleStripeWebhook, retryPendingStripeInvoiceEmails, retryPendingCheckoutSessions, expirePromotionCheckoutSession, recoverCheckoutSession } = require("./stripe");
 const { refundPayment, deleteOrder } = require("./adminFinance");
 const { submitDemande } = require("./demandes");
 const { createPromotionCampaign, listPromotionCampaigns, listPromotionCodes, setPromotionCampaignStatus, deletePromotionCampaign, previewPromotionCode, validatePromotionCode, releaseExpiredPromotionReservation, releasePreviewReservationAfterEnqueueFailure } = require("./promotionAdmin");
@@ -542,13 +542,30 @@ const retryStripeInvoiceEmails = onSchedule({
   region: "europe-west9",
   schedule: "every 15 minutes",
   timeZone: "Europe/Paris",
-  secrets: [STRIPE_SECRET_KEY, RESEND_API_KEY, RESEND_FROM_EMAIL]
+  secrets: [STRIPE_SECRET_KEY, RESEND_API_KEY, RESEND_FROM_EMAIL, SITE_URL]
 }, async () => {
-  await retryPendingStripeInvoiceEmails();
+  const errors = [];
+
+  try {
+    await retryPendingStripeInvoiceEmails();
+  } catch (error) {
+    errors.push(error);
+    console.error("Échec de la reprise des emails de factures Stripe :", error);
+  }
+
+  try {
+    await retryPendingCheckoutSessions();
+  } catch (error) {
+    errors.push(error);
+    console.error("Échec du balayage des sessions Checkout :", error);
+  }
+
+  if (errors.length) throw errors[0];
 });
 
 const expirePromotionReservation = onTaskDispatched({
   region: "europe-west6",
+  secrets: [STRIPE_SECRET_KEY, SITE_URL],
   retryConfig: {
     maxAttempts: 5,
     minBackoffSeconds: 30,
@@ -571,6 +588,10 @@ const expirePromotionReservation = onTaskDispatched({
 
   if (task.phase === "checkout") {
     return expirePromotionCheckoutSession(task);
+  }
+
+  if (task.phase === "checkout_recovery") {
+    return recoverCheckoutSession({ requestId: task.requestId });
   }
 
   throw new Error("Phase d'expiration inconnue.");
