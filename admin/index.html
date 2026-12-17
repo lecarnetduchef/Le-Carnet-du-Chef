@@ -229,7 +229,36 @@
 
           <section id="refunds-section" class="admin-view" data-admin-view hidden><div class="admin-empty-state"><span class="admin-empty-icon">↩</span><h3>Chargement des remboursements</h3><p>Le module de remboursement se prépare.</p></div></section>
           <section id="clients-section" class="admin-view" data-admin-view hidden><div class="admin-empty-state"><span class="admin-empty-icon">◎</span><h3>Chargement des clients</h3><p>La base clients se prépare.</p></div></section>
-          <section id="settings-section" class="admin-view" data-admin-view hidden><div class="admin-section-heading"><div><p class="admin-eyebrow">CONFIGURATION</p><h2>Paramètres</h2></div><p class="muted">Les fonctions déjà disponibles restent accessibles ici.</p></div><div class="admin-section admin-section-inner"><h3>PRÉSENTATION DU CHEF</h3><textarea id="chef-presentation" rows="14" aria-label="Présentation du chef"></textarea><div class="admin-form-actions" style="margin-top:1rem;"><button type="button" id="save-chef-presentation-btn" class="btn btn-primary">Enregistrer</button><span id="chef-presentation-status" class="muted" aria-live="polite"></span></div><div id="chef-presentation-preview" class="admin-alert" style="margin-top:1rem;white-space:pre-wrap;" hidden></div></div><div id="commandes-config-host"></div><div class="admin-section admin-section-inner"><h3>🔴 GESTION DES COMMANDES</h3><div class="admin-alert"><strong>Contrôle des commandes du site</strong><p>La fermeture manuelle reste prioritaire sur la logique automatique existante.</p></div><div class="admin-form-actions"><button type="button" id="close-orders-btn" class="btn btn-secondary">🔴 Fermer les commandes</button><button type="button" id="open-orders-btn" class="btn btn-primary">🟢 Ouvrir les commandes</button></div><div id="orders-status" class="admin-alert" style="margin-top:1rem;display:none;" aria-live="polite"></div></div></section>
+          <section id="settings-section" class="admin-view" data-admin-view hidden><div class="admin-section-heading"><div><p class="admin-eyebrow">CONFIGURATION</p><h2>Paramètres</h2></div><p class="muted">Les fonctions déjà disponibles restent accessibles ici.</p></div><div class="admin-section admin-section-inner"><h3>PRÉSENTATION DU CHEF</h3><textarea id="chef-presentation" rows="14" aria-label="Présentation du chef"></textarea><div class="admin-form-actions" style="margin-top:1rem;"><button type="button" id="save-chef-presentation-btn" class="btn btn-primary">Enregistrer</button><span id="chef-presentation-status" class="muted" aria-live="polite"></span></div><div id="chef-presentation-preview" class="admin-alert" style="margin-top:1rem;white-space:pre-wrap;" hidden></div></div>
+<div class="admin-section admin-section-inner" id="annonces-admin-panel">
+<h3>BANDEAU D'ANNONCE DE L'ACCUEIL</h3>
+<p class="muted">Une seule annonce active à la fois. Les dates déterminent sa visibilité publique.</p>
+<form id="annonce-form">
+<input type="hidden" id="annonce-id">
+<div class="annonce-admin-grid">
+<label>Catégorie<select id="annonce-categorie" required>
+<option value="stock">Stock / disponibilité</option><option value="nouveaute">Nouveauté</option>
+<option value="traiteur">Traiteur</option><option value="important">Information importante</option>
+<option value="libre">Libre</option></select></label>
+<label>Texte de l'annonce<textarea id="annonce-texte" maxlength="240" rows="2" required></textarea></label>
+<label>Texte du bouton (facultatif)<input id="annonce-bouton-texte" maxlength="60"></label>
+<label>Lien du bouton (HTTPS ou chemin interne)<input id="annonce-bouton-url" placeholder="/pages/prestations.html"></label>
+<label>Début de publication<input id="annonce-debut" type="datetime-local"></label>
+<label>Fin de publication<input id="annonce-fin" type="datetime-local"></label>
+<label class="annonce-admin-check"><input id="annonce-active" type="checkbox"> Activer cette annonce (désactive les autres)</label>
+</div>
+<div class="admin-form-actions">
+<button class="btn btn-primary" type="submit" id="annonce-save">Enregistrer</button>
+<button class="btn btn-secondary" type="button" id="annonce-preview">Aperçu</button>
+<button class="btn btn-secondary" type="button" id="annonce-new">Nouvelle annonce</button>
+</div>
+<div id="annonce-preview-box" class="cdc-announcement" hidden></div>
+<p id="annonce-status" class="admin-alert" aria-live="polite" hidden></p>
+</form>
+<h4>Historique des annonces</h4>
+<div id="annonce-history" aria-live="polite">Chargement…</div>
+</div>
+<div id="commandes-config-host"></div><div class="admin-section admin-section-inner"><h3>🔴 GESTION DES COMMANDES</h3><div class="admin-alert"><strong>Contrôle des commandes du site</strong><p>La fermeture manuelle reste prioritaire sur la logique automatique existante.</p></div><div class="admin-form-actions"><button type="button" id="close-orders-btn" class="btn btn-secondary">🔴 Fermer les commandes</button><button type="button" id="open-orders-btn" class="btn btn-primary">🟢 Ouvrir les commandes</button></div><div id="orders-status" class="admin-alert" style="margin-top:1rem;display:none;" aria-live="polite"></div></div></section>
         </main>
       </div>
     </div>
@@ -288,5 +317,7 @@ document.querySelector("#lcc-refund-form")?.addEventListener("submit", async (ev
     async function loadFinanceData() { if (!FIREBASE_READY || !auth.currentUser) return; try { [invoices, payments, refunds, clients] = await Promise.all([read("factures"), read("paiements"), read("remboursements"), read("clients")]); renderRefunds(); renderClients(); const statClients = document.querySelector("#stat-clients"); if (statClients) statClients.textContent = String(clients.length); } catch (error) { console.error("Impossible de charger le parcours financier/client :", error); ["payments-section", "refunds-section", "clients-section"].forEach((id) => { const section = document.querySelector(`#${id}`); if (section) section.innerHTML = `<div class="admin-alert admin-alert-error">Impossible de charger cette rubrique : ${esc(error?.message || "erreur inconnue")}</div>`; }); } }
     if (FIREBASE_READY) auth.onAuthStateChanged((user) => { if (user) { setupStyle(); void loadFinanceData(); } });
   </script>
+  <link rel="stylesheet" href="annonces-admin.css">
+  <script type="module" src="annonces-admin.js"></script>
 </body>
 </html>
