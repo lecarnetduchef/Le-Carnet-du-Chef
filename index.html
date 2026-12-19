@@ -28,6 +28,7 @@
     "url": "https://lecarnetduchef.fr/"
   }
   </script>
+  <link rel="stylesheet" href="css/annonces.css">
 </head>
 <body class="home-page">
   <a href="#contenu" class="visually-hidden-focusable">Aller au contenu</a>
@@ -50,6 +51,7 @@
       </button>
     </div>
   </header>
+  <div id="cdc-announcement" class="cdc-announcement" hidden aria-live="polite"></div>
   <main id="contenu">
     <section class="home-hero">
       <div class="container home-hero-grid">
@@ -75,38 +77,59 @@
         </ul>
       </div>
     </section>
-    <section class="section home-services" id="prestations">
+    <section class="section home-featured-products" id="home-featured-products" hidden aria-labelledby="home-featured-title">
       <div class="container">
-        <div class="section-head center">
-          <p class="eyebrow">Nos prestations</p>
-          <h2>Trois façons de découvrir Le Carnet du Chef</h2>
+        <div class="section-heading home-featured-heading">
+          <div>
+            <p class="eyebrow">À découvrir</p>
+            <h2 id="home-featured-title">Les créations du moment</h2>
+            <p>Une sélection de notre catalogue, préparée avec soin.</p>
+          </div>
+          <a class="btn btn-secondary" href="pages/commande.html">Voir le catalogue</a>
         </div>
-        <div class="grid grid-3 home-service-grid">
-          <article class="notebook-card home-service-card reveal">
-            <div class="card-icon" aria-hidden="true">🍽️</div>
-            <p class="home-card-kicker">01</p>
-            <h3>Plats à emporter</h3>
-            <p class="muted">Des plats cuisinés maison, prêts à emporter, pensés pour vos repas de tous les jours.</p>
-            <a class="btn btn-secondary" href="pages/commande.html">Commander</a>
-          </article>
-          <article class="notebook-card home-service-card reveal">
-            <div class="card-icon" aria-hidden="true">🥂</div>
-            <p class="home-card-kicker">02</p>
-            <h3>Traiteur</h3>
-            <p class="muted">Pour vos réceptions privées, repas d'entreprise, associations et événements — une prestation adaptée à chaque besoin.</p>
-            <a class="btn btn-secondary" data-cdc-link="liens.devis" href="#" target="_blank" rel="noopener">Demander un devis</a>
-          </article>
-          <article class="notebook-card home-service-card reveal">
-            <div class="card-icon" aria-hidden="true">👨‍🍳</div>
-            <p class="home-card-kicker">03</p>
-            <h3>Chef à domicile</h3>
-            <p class="muted">Un chef qui cuisine directement chez vous, pour un moment convivial et sur mesure.</p>
-            <a class="btn btn-secondary" href="pages/prestations.html">Découvrir</a>
-          </article>
+        <div class="grid grid-3 home-featured-grid" id="home-featured-products-grid"></div>
+        <div class="home-featured-footer">
+          <a class="btn btn-primary" href="pages/commande.html">Découvrir le catalogue et commander</a>
         </div>
       </div>
     </section>
-    <section class="section section-alt home-audience">
+
+    <section class="section home-services" id="prestations">
+  <div class="container">
+    <div class="section-head center">
+      <p class="eyebrow">Nos prestations</p>
+      <h2>Trois façons de découvrir Le Carnet du Chef</h2>
+    </div>
+
+    <div class="grid grid-3 home-service-grid">
+      <article class="notebook-card home-service-card reveal">
+        <div class="card-icon" aria-hidden="true">🍽️</div>
+        <p class="home-card-kicker">01</p>
+        <h3>Plats à emporter</h3>
+        <p class="muted">Des plats cuisinés maison, prêts à emporter, pensés pour vos repas de tous les jours.</p>
+        <a class="btn btn-secondary" href="pages/commande.html">Découvrir le catalogue</a>
+      </article>
+
+      <article class="notebook-card home-service-card reveal">
+        <div class="card-icon" aria-hidden="true">🥂</div>
+        <p class="home-card-kicker">02</p>
+        <h3>Traiteur</h3>
+        <p class="muted">Repas de famille, anniversaires, mariages, événements professionnels ou associatifs : imaginons une prestation adaptée à votre projet.</p>
+        <a class="btn btn-primary" href="pages/prestations.html#offres-traiteur">Découvrir nos prestations traiteur</a>
+        <a class="home-text-link" data-cdc-link="liens.devis" href="pages/questionnaire.html">Décrire mon projet →</a>
+      </article>
+
+      <article class="notebook-card home-service-card reveal">
+        <div class="card-icon" aria-hidden="true">👨‍🍳</div>
+        <p class="home-card-kicker">03</p>
+        <h3>Chef à domicile</h3>
+        <p class="muted">Un chef qui cuisine directement chez vous, pour un moment convivial et sur mesure.</p>
+        <a class="btn btn-secondary" href="pages/prestations.html">Découvrir</a>
+      </article>
+    </div>
+  </div>
+</section>
+<section class="section section-alt home-audience">
       <div class="container">
         <div class="home-audience-panel reveal">
           <div class="home-audience-intro">
@@ -186,5 +209,7 @@
   </footer>
   <script src="js/config.js"></script>
   <script src="js/script.js"></script>
+  <script src="js/home-featured-products.js" defer></script>
+  <script src="js/annonce-accueil.js" defer></script>
 </body>
 </html>

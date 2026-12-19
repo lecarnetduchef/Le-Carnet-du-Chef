@@ -15,7 +15,8 @@
       "firestore-debug.log",
       "**/*.log",
       "README.md",
-      "**/README.md"
+      "**/README.md",
+      "audit-technique.txt"
     ]
   },
   "firestore": {
