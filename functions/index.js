@@ -410,10 +410,24 @@ const getCatalogue = onRequest({ region: "europe-west9", cors: true }, async (re
       getDessertsConfigurables()
     ]);
 
+    const produitsMisEnAvant = produits
+      .filter((p) =>
+        p
+        && p.categorie === "Plat"
+        && p.misEnAvantAccueil === true
+        && p.actif !== false
+        && p.typeProduit !== "ingredientPersonnalisable"
+        && Number(p.stockDisponible) > 0
+      )
+      .sort((a, b) => (Number(a.ordre) || 0) - (Number(b.ordre) || 0))
+      .slice(0, 3)
+      .map((p) => projectCatalogueItem(p, { product: true }));
+
     return res.status(200).json({
       formules: formules.map((f) => projectCatalogueItem(f)),
       produits: produits.map((p) => projectCatalogueItem(p, { product: true })),
-      dessertsConfigurables: dessertsConfigurables.map((item) => projectDessertConfigurable(item))
+      dessertsConfigurables: dessertsConfigurables.map((item) => projectDessertConfigurable(item)),
+      produitsMisEnAvant
     });
   }
   catch (error) { console.error("Erreur de lecture du catalogue public :", error); return res.status(500).json({ ok: false, code: "INTERNAL_ERROR", message: "Le catalogue ne peut pas être chargé pour le moment." }); }

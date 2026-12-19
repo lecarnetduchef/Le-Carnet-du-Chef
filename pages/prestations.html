@@ -487,6 +487,64 @@
       </div>
     </section>
 
+
+    <!-- OFFRES TRAITEUR : ajout ciblé -->
+    <section class="section offer-section" id="offres-traiteur">
+      <div class="container">
+        <div class="experience-intro">
+          <p class="eyebrow">Les prestations traiteur</p>
+          <h2>Une prestation pensée autour de votre événement.</h2>
+          <p class="muted">
+            Un apéritif, un repas à partager ou un événement plus important :
+            découvrez quelques possibilités, puis parlons de votre besoin.
+            La composition et les modalités sont étudiées selon votre projet.
+          </p>
+        </div>
+
+        <div class="offer-grid">
+          <article class="offer-card">
+            <span class="offer-number">01</span>
+            <h3>L’Apéritif gourmand</h3>
+            <p>Une sélection de pièces salées, avec possibilité d’ajouter une touche sucrée, pour recevoir vos invités et partager un moment convivial.</p>
+          </article>
+
+          <article class="offer-card">
+            <span class="offer-number">02</span>
+            <h3>Le Repas de famille</h3>
+            <p>Anniversaire, baptême ou réunion familiale : un repas à organiser autour d’un plat principal, avec accompagnements et compléments selon vos envies.</p>
+          </article>
+
+          <article class="offer-card">
+            <span class="offer-number">03</span>
+            <h3>Le Mariage à la carte</h3>
+            <p>Une intervention adaptée à votre organisation : apéritif, pièces à partager ou complément précis à votre réception, sans devoir confier tout le repas au traiteur.</p>
+          </article>
+
+          <article class="offer-card">
+            <span class="offer-number">04</span>
+            <h3>Le Repas professionnel</h3>
+            <p>Repas d’équipe, déjeuner de travail ou commande groupée : une solution à étudier selon le nombre de convives et les contraintes de votre organisation.</p>
+          </article>
+
+          <article class="offer-card">
+            <span class="offer-number">05</span>
+            <h3>Le Plat à partager</h3>
+            <p>Un plat central pour réunir vos convives autour de la table, avec possibilité d’ajouter des accompagnements ou d’autres éléments selon le projet.</p>
+          </article>
+
+          <article class="offer-card">
+            <span class="offer-number">06</span>
+            <h3>Le Traiteur sur mesure</h3>
+            <p>Vous avez une idée précise ou un besoin particulier ? Présentez-nous votre demande afin d’étudier une proposition adaptée, dans la mesure des possibilités.</p>
+          </article>
+        </div>
+
+        <div class="offer-actions">
+          <a class="btn btn-primary" href="questionnaire.html">Décrire mon projet traiteur</a>
+        </div>
+      </div>
+    </section>
+
     <!-- OFFRES / NOUVEAUTES + CHEF A DOMICILE -->
     <section class="section social-chef-combined">
       <div class="container">
@@ -535,6 +593,52 @@
               💬 Décrire mon projet
             </a>
           </div>
+        </div>
+      </div>
+    </section>
+
+
+    <!-- FORMULES CHEF A DOMICILE : ajout ciblé -->
+    <section class="section offer-section home-offer-section" id="formules-chef-domicile">
+      <div class="container">
+        <div class="experience-intro">
+          <p class="eyebrow">Chef à domicile</p>
+          <h2>Quatre façons de vivre la cuisine chez vous.</h2>
+          <p class="muted">
+            Du dîner à deux à l’accompagnement en cuisine, choisissez un point
+            de départ. Le contenu précis sera défini avec vous selon votre
+            occasion, vos attentes et les possibilités de la prestation.
+          </p>
+        </div>
+
+        <div class="offer-grid chef-offer-grid">
+          <article class="offer-card">
+            <span class="offer-number">01</span>
+            <h3>Le Dîner en tête-à-tête</h3>
+            <p>Un repas pour deux, pensé pour une soirée particulière, un anniversaire ou simplement le plaisir de partager un moment différent à la maison.</p>
+          </article>
+
+          <article class="offer-card">
+            <span class="offer-number">02</span>
+            <h3>La Table des invités</h3>
+            <p>Recevez famille ou amis chez vous pendant que le menu et l’organisation du repas sont préparés selon les modalités définies ensemble.</p>
+          </article>
+
+          <article class="offer-card">
+            <span class="offer-number">03</span>
+            <h3>La Carte blanche du Chef</h3>
+            <p>Une proposition personnalisée autour de vos préférences, de l’occasion et de votre budget, à construire lors de nos échanges.</p>
+          </article>
+
+          <article class="offer-card chef-highlight">
+            <span class="offer-number">04 · À part</span>
+            <h3>Le Chef en toute simplicité</h3>
+            <p>Vous souhaitez cuisiner vous-même, mais bénéficier d’un regard professionnel ? Le Chef vous accompagne dans votre cuisine : organisation, gestes techniques, préparation et coordination selon vos besoins.</p>
+          </article>
+        </div>
+
+        <div class="offer-actions">
+          <a class="btn btn-primary" href="questionnaire.html">Parler de ma prestation à domicile</a>
         </div>
       </div>
     </section>
@@ -769,6 +873,83 @@
   }
 }
 </style>
+
+<style>
+/* Styles complémentaires des nouvelles cartes : identité existante conservée */
+.offer-section {
+  background: var(--color-cream);
+}
+.offer-section .experience-intro {
+  margin-bottom: 2.5rem;
+}
+.offer-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.15rem;
+}
+.offer-card {
+  min-width: 0;
+  padding: 1.65rem;
+  border-radius: 18px;
+  background: var(--color-white);
+  border: 1px solid rgba(35,52,42,.12);
+  box-shadow: 0 10px 28px rgba(35,52,42,.06);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+.offer-number {
+  display: inline-block;
+  margin-bottom: 1rem;
+  color: var(--color-sage-dark);
+  font-family: 'Fraunces', serif;
+  font-size: .95rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+}
+.offer-card h3 {
+  margin: 0 0 .75rem;
+  color: var(--color-sage-dark);
+  font-family: 'Fraunces', serif;
+  font-size: 1.4rem;
+  line-height: 1.15;
+}
+.offer-card p {
+  margin: 0;
+  line-height: 1.7;
+}
+.offer-actions {
+  display: flex;
+  justify-content: center;
+  margin-top: 2rem;
+}
+.home-offer-section {
+  background: var(--color-white);
+}
+.chef-highlight {
+  border-color: var(--color-sage-dark);
+  background: rgba(35,52,42,.045);
+}
+@media (max-width: 850px) {
+  .offer-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 600px) {
+  .offer-grid {
+    grid-template-columns: 1fr;
+  }
+  .offer-card {
+    padding: 1.4rem;
+  }
+  .offer-actions .btn {
+    width: 100%;
+    text-align: center;
+  }
+}
+</style>
+
+
     <!-- CTA FINAL -->
     <section class="section final-cta">
       <div class="container">

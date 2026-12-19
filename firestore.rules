@@ -63,7 +63,7 @@ service cloud.firestore {
     }
 
     match /siteContent/{documentId} {
-      allow read: if documentId == 'chefPresentation' || documentId == 'commandes';
+      allow read: if (admin() && documentId == 'homepageFeaturedProducts') || documentId == 'chefPresentation' || documentId == 'commandes';
       allow write: if admin();
     }
 

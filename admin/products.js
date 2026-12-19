@@ -37,6 +37,7 @@ const descriptionInput = document.querySelector("#product-description");
 const priceInput = document.querySelector("#product-price");
 const photoInput = document.querySelector("#product-photo");
 const activeInput = document.querySelector("#product-active");
+const featuredHomeInput = document.querySelector("#product-featured-home");
 const orderInput = document.querySelector("#product-order");
 const initialInput = document.querySelector("#product-stock-initial");
 const alertThresholdInput = document.querySelector("#product-stock-alert-threshold");
@@ -87,6 +88,7 @@ function resetForm() {
   form.reset();
   idInput.value = "";
   activeInput.checked = true;
+  if (featuredHomeInput) featuredHomeInput.checked = false;
   orderInput.value = "0";
   initialInput.value = "0";
   alertThresholdInput.value = "0";
@@ -110,6 +112,7 @@ function fillForm(product) {
   priceInput.value = product.prix ?? "";
   photoInput.value = product.photo || "";
   activeInput.checked = product.actif !== false;
+  if (featuredHomeInput) featuredHomeInput.checked = product.misEnAvantAccueil === true;
   orderInput.value = Number.isFinite(product.ordre) ? product.ordre : 0;
   initialInput.value = Number.isFinite(product.stockInitial) ? product.stockInitial : 0;
   alertThresholdInput.value = Number.isFinite(product.seuilAlerte) ? product.seuilAlerte : 0;
@@ -242,6 +245,7 @@ async function saveProduct(event) {
       photo: photoInput.value.trim(),
       categorie: pageCategory,
       actif: activeInput.checked,
+      ...(pageCategory === "Plat" ? { misEnAvantAccueil: featuredHomeInput?.checked === true } : {}),
       ordre,
       seuilAlerte,
       stockDisponible,

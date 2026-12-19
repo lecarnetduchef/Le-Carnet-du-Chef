@@ -195,7 +195,8 @@ function ensureUI() {
         <label class="admin-checkbox"><input id="commandes-fermeture-exceptionnelle" type="checkbox"> Fermeture exceptionnelle active</label>
       </div>
       <div class="admin-form-grid">
-        <div class="form-field admin-field-full"><label for="commandes-fermeture-motif">Motif / message</label><textarea id="commandes-fermeture-motif" rows="3"></textarea></div>
+
+<div class="form-field admin-field-full"><label for="commandes-fermeture-motif">Motif / message</label><textarea id="commandes-fermeture-motif" rows="3"></textarea></div>
         <div class="form-field"><label for="commandes-fermeture-date-debut">Date début</label><input id="commandes-fermeture-date-debut" type="date"></div>
         <div class="form-field"><label for="commandes-fermeture-date-fin">Date fin</label><input id="commandes-fermeture-date-fin" type="date"></div>
       </div>
@@ -244,190 +245,11 @@ function elements() {
   };
 }
 
-function showStatus(message = "", isError = false) {
-  const e = elements();
-  if (!e.status) return;
-  e.status.textContent = message;
-  e.status.className = `muted ${isError ? "admin-alert admin-alert-error" : ""}`;
-}
 
-function setExceptionnelleVisibility() {
-  const e = elements();
-  const visible = e.fermetureExceptionnelle?.checked === true;
-  if (e.motif) e.motif.disabled = !visible;
-  if (e.dateDebut) e.dateDebut.disabled = !visible;
-  if (e.dateFin) e.dateFin.disabled = !visible;
-}
+async function setServiceClosure(field, closed, service) {
+  const status = document.querySelector("#orders-status");
+  const buttons = [
 
-function applyData(data = {}) {
-  const e = elements();
-  const exceptionnelle = { ...DEFAULTS.fermetureExceptionnelle, ...(data.fermetureExceptionnelle && typeof data.fermetureExceptionnelle === "object" ? data.fermetureExceptionnelle : {}) };
-  e.modeManuel.value = ["auto", "ouvert", "ferme"].includes(data.modeManuel) ? data.modeManuel : DEFAULTS.modeManuel;
-  e.modeReception.value = ["tous", "livraison"].includes(data.modeReceptionCatalogue) ? data.modeReceptionCatalogue : "tous";
-  e.limiteDejeuner.value = typeof data.limiteDejeuner === "string" ? data.limiteDejeuner : DEFAULTS.limiteDejeuner;
-  e.limiteDiner.value = typeof data.limiteDiner === "string" ? data.limiteDiner : DEFAULTS.limiteDiner;
-  const horairesReception = data.horaires && typeof data.horaires === "object" ? data.horaires : {};
-  const lireCreneau = (value, debutDefaut, finDefaut) => {
-    const match = String(value || "").match(/([0-9]{1,2})[h:]([0-9]{2})?\s*[–-]\s*([0-9]{1,2})[h:]([0-9]{2})?/i);
-    if (!match) return [debutDefaut, finDefaut];
-    const format = (heure, minute) => `${String(Number(heure)).padStart(2, "0")}:${String(Number(minute || 0)).padStart(2, "0")}`;
-    return [format(match[1], match[2]), format(match[3], match[4])];
-  };
-  const [drd, drf] = lireCreneau(horairesReception.dejeunerRetrait, "11:30", "12:00");
-  const [dld, dlf] = lireCreneau(horairesReception.dejeunerLivraison, "12:00", "13:00");
-  const [srd, srf] = lireCreneau(horairesReception.soirRetrait, "19:30", "20:00");
-  const [sld, slf] = lireCreneau(horairesReception.soirLivraison, "20:00", "21:00");
-  e.dejeunerRetraitDebut.value = drd;
-  e.dejeunerRetraitFin.value = drf;
-  e.dejeunerLivraisonDebut.value = dld;
-  e.dejeunerLivraisonFin.value = dlf;
-  e.soirRetraitDebut.value = srd;
-  e.soirRetraitFin.value = srf;
-  e.soirLivraisonDebut.value = sld;
-  e.soirLivraisonFin.value = slf;
-  const horaires = data.horairesOffres && typeof data.horairesOffres === "object" ? data.horairesOffres : {};
-  const petitDejeuner = horaires.petitDejeuner && typeof horaires.petitDejeuner === "object" ? horaires.petitDejeuner : {};
-  const brunch = horaires.brunch && typeof horaires.brunch === "object" ? horaires.brunch : {};
-  const fromages = horaires.fromages && typeof horaires.fromages === "object" ? horaires.fromages : {};
-  e.petitDejeunerDebut.value = typeof petitDejeuner.debut === "string" ? petitDejeuner.debut : DEFAULTS.horairesOffres.petitDejeuner.debut;
-  e.petitDejeunerFin.value = typeof petitDejeuner.fin === "string" ? petitDejeuner.fin : DEFAULTS.horairesOffres.petitDejeuner.fin;
-  e.brunchDebut.value = typeof brunch.debut === "string" ? brunch.debut : DEFAULTS.horairesOffres.brunch.debut;
-  e.brunchFin.value = typeof brunch.fin === "string" ? brunch.fin : DEFAULTS.horairesOffres.brunch.fin;
-  e.fromagesDebut.value = typeof fromages.debut === "string" ? fromages.debut : DEFAULTS.horairesOffres.fromages.debut;
-  e.fromagesFin.value = typeof fromages.fin === "string" ? fromages.fin : DEFAULTS.horairesOffres.fromages.fin;
-  e.fermetureGlobale.checked = data.fermetureManuelleGlobale === true;
-  e.fermetureDejeuner.checked = data.fermetureManuelleDejeuner === true;
-  e.fermetureDiner.checked = data.fermetureManuelleDiner === true;
-  e.fermetureExceptionnelle.checked = exceptionnelle.active === true;
-  e.motif.value = typeof exceptionnelle.motif === "string" ? exceptionnelle.motif : "";
-  e.dateDebut.value = typeof exceptionnelle.dateDebut === "string" ? exceptionnelle.dateDebut : "";
-  e.dateFin.value = typeof exceptionnelle.dateFin === "string" ? exceptionnelle.dateFin : "";
-
-  const joursOffres = data.joursOffres && typeof data.joursOffres === "object"
-    ? data.joursOffres
-    : DEFAULTS.joursOffres;
-
-  e.joursOffres.forEach((input) => {
-    const configured = Array.isArray(joursOffres[input.dataset.jourOffre])
-      ? joursOffres[input.dataset.jourOffre].map(Number)
-      : DEFAULTS.joursOffres[input.dataset.jourOffre];
-
-    input.checked = configured.includes(Number(input.value));
-  });
-
-  e.joursReposActive.checked = data.joursReposActive === true;
-  joursRepos = Array.isArray(data.joursRepos)
-    ? data.joursRepos
-        .filter((item) => item && typeof item.date === "string")
-        .map((item) => ({
-          date: item.date,
-          motif: typeof item.motif === "string" ? item.motif : ""
-        }))
-    : [];
-
-  renderJoursRepos();
-  setJoursReposVisibility();
-  setExceptionnelleVisibility();
-}
-
-async function load() {
-  const e = elements();
-  if (!auth.currentUser || !FIREBASE_READY || !e.form) return;
-  showStatus("Chargement des paramètres…");
-  try {
-    const snapshot = await getDoc(COMMANDES_REF);
-    applyData(snapshot.exists() ? snapshot.data() : {});
-    showStatus("");
-  } catch (error) {
-    console.error("Erreur de lecture de siteContent/commandes :", error);
-    showStatus(`Impossible de charger les paramètres : ${error?.message || "erreur inconnue"}`, true);
-  }
-}
-
-async function save(event) {
-  event.preventDefault();
-  const e = elements();
-  if (!auth.currentUser || !e.form) return;
-  const modeManuel = e.modeManuel.value;
-  const modeReceptionCatalogue = e.modeReception.value;
-  const limiteDejeuner = e.limiteDejeuner.value;
-  const limiteDiner = e.limiteDiner.value;
-  const plagesSaisies = {
-    dejeunerRetrait: [e.dejeunerRetraitDebut.value, e.dejeunerRetraitFin.value],
-    dejeunerLivraison: [e.dejeunerLivraisonDebut.value, e.dejeunerLivraisonFin.value],
-    soirRetrait: [e.soirRetraitDebut.value, e.soirRetraitFin.value],
-    soirLivraison: [e.soirLivraisonDebut.value, e.soirLivraisonFin.value]
-  };
-  const horaires = Object.fromEntries(
-    Object.entries(plagesSaisies).map(([key, [debut, fin]]) => [
-      key,
-      `${debut.replace(":", "h")} – ${fin.replace(":", "h")}`
-    ])
-  );
-  const horairesOffres = {
-    petitDejeuner: { debut: e.petitDejeunerDebut.value, fin: e.petitDejeunerFin.value },
-    brunch: { debut: e.brunchDebut.value, fin: e.brunchFin.value },
-    fromages: { debut: e.fromagesDebut.value, fin: e.fromagesFin.value }
-  };
-  const dateDebut = e.dateDebut.value || null;
-  const dateFin = e.dateFin.value || null;
-
-  const joursOffres = {};
-  e.joursOffres.forEach((input) => {
-    const type = input.dataset.jourOffre;
-    if (!joursOffres[type]) joursOffres[type] = [];
-    if (input.checked) joursOffres[type].push(Number(input.value));
-  });
-  if (!["auto", "ouvert", "ferme"].includes(modeManuel)) return showStatus("État des commandes invalide.", true);
-  if (!["tous", "livraison"].includes(modeReceptionCatalogue)) return showStatus("Mode de réception invalide.", true);
-  for (const [nom, [debut, fin]] of Object.entries(plagesSaisies)) {
-    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(debut) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(fin) || debut >= fin) {
-      return showStatus(`Le créneau ${nom} est invalide : vérifiez les heures de début et de fin.`, true);
-    }
-  }
-  if (!/^\d{2}:\d{2}$/.test(limiteDejeuner) || !/^\d{2}:\d{2}$/.test(limiteDiner)) return showStatus("Les limites horaires doivent être au format HH:MM.", true);
-  for (const [nom, horaires] of Object.entries(horairesOffres)) {
-    if (!/^\d{2}:\d{2}$/.test(horaires.debut) || !/^\d{2}:\d{2}$/.test(horaires.fin) || horaires.debut >= horaires.fin) {
-      return showStatus(`L’horaire ${nom} est invalide.`, true);
-    }
-  }
-  if (dateDebut && dateFin && dateFin < dateDebut) return showStatus("La date de fin doit être postérieure ou égale à la date de début.", true);
-  e.saveButton.disabled = true;
-  showStatus("Enregistrement en cours…");
-  try {
-    const snapshot = await getDoc(COMMANDES_REF);
-    const existing = snapshot.exists() ? snapshot.data() : {};
-    const oldExceptionnelle = existing.fermetureExceptionnelle && typeof existing.fermetureExceptionnelle === "object" ? existing.fermetureExceptionnelle : {};
-    await setDoc(COMMANDES_REF, {
-      modeManuel,
-      modeReceptionCatalogue,
-      limiteDejeuner,
-      limiteDiner,
-      horaires,
-      horairesOffres,
-      joursOffres,
-      joursReposActive: e.joursReposActive.checked,
-      joursRepos,
-      fermetureManuelleGlobale: e.fermetureGlobale.checked,
-      fermetureManuelleDejeuner: e.fermetureDejeuner.checked,
-      fermetureManuelleDiner: e.fermetureDiner.checked,
-      fermetureExceptionnelle: { ...oldExceptionnelle, active: e.fermetureExceptionnelle.checked, motif: e.motif.value.trim(), dateDebut, dateFin },
-      updatedAt: serverTimestamp()
-    }, { merge: true });
-    showStatus("Paramètres des commandes enregistrés dans Firestore.");
-  } catch (error) {
-    console.error("Erreur Firestore lors de l’enregistrement de siteContent/commandes :", error);
-    showStatus(`Enregistrement impossible : ${error?.message || "erreur inconnue"}`, true);
-  } finally {
-    e.saveButton.disabled = false;
-  }
-}
-
-function init() {
-  ensureUI();
-  const e = elements();
-  if (!e.section || !e.form || !FIREBASE_READY) return;
-  e.form.addEventListener("submit", save);
   e.fermetureExceptionnelle.addEventListener("change", setExceptionnelleVisibility);
   e.joursReposActive.addEventListener("change", setJoursReposVisibility);
 
