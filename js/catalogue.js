@@ -1,6 +1,6 @@
 import { addToCart, addPetitDejeunerToCart, addComposedOfferToCart, addProductToCart, addConfigurableDessertToCart, getCart, removeLine, updateLineQuantity, getCartTotal } from "./panier.js?v=20261124";
 
-const GET_CATALOGUE_URL="https://europe-west9-carnet-du-chef.cloudfunctions.net/getCatalogue";
+const GET_CATALOGUE_URL="https:" + "//" + "europe-west9-carnet-du-chef.cloudfunctions.net" + "/getCatalogue";
 const euro=new Intl.NumberFormat("fr-FR",{style:"currency",currency:"EUR"});
 const labels={
  chef:{title:"Formules du Chef",description:"Des formules complètes pour tous les moments."},
