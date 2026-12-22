@@ -19,7 +19,7 @@ const CDC_CONFIG = {
     chefADomicile: "pages/questionnaire.html",
     instagram: "https://www.instagram.com/lecarnetduchef?igsh=bDFmdmRhZGtta2xk&utm_source=qr",
     tiktok: "https://www.tiktok.com/@le.carnet.du.chef?_r=1&_t=ZN-98ka4XRpEn8",
-    snapchat: "https://snapchat.com/t/lYsC8ek7",
+    snapchat: "https://snapchat.com/t/dSLdWyFH",
     whatsapp: "https://wa.me/33745710453",
   },
   contact: {
@@ -36,7 +36,7 @@ const CDC_CONFIG = {
     hero: "https://pub-12f523ea1a3d4b76912e66a8f23ec7ea.r2.dev/photos/hero.jpg",
     ambition: "https://pub-12f523ea1a3d4b76912e66a8f23ec7ea.r2.dev/photos/ambition.jpg",
     ambitionAccueil: "https://pub-12f523ea1a3d4b76912e66a8f23ec7ea.r2.dev/photos/ambition.jpg",
-    apropos: "https://pub-12f523ea1a3d4b76912e66a8f23ec7ea.r2.dev/photos/ambition.jpg",
+    apropos: "https://pub-12f523ea1a3d4b76912e66a8f23ec7ea.r2.dev/photos/CHEF.jpg",
     traiteurEvenement: "https://pub-12f523ea1a3d4b76912e66a8f23ec7ea.r2.dev/photos/traiteur-evenement.jpg",
     traiteurBuffet: "https://pub-12f523ea1a3d4b76912e66a8f23ec7ea.r2.dev/photos/traiteur-evenement.jpg",
     traiteurChef: "https://pub-12f523ea1a3d4b76912e66a8f23ec7ea.r2.dev/photos/traiteur-chef.jpg",

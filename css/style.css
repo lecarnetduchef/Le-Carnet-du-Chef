@@ -631,3 +631,24 @@ select:focus-visible {
   .home-page .cta-band .actions { display: grid; grid-template-columns: 1fr; }
   .home-page .cta-band .btn { width: 100%; }
 }
+
+/* Boutons de navigation harmonisés avec l'accueil */
+.nav-cta .btn {
+  min-height: 44px;
+  padding: 0.68rem 1.15rem;
+  border-radius: 999px;
+}
+
+
+/* Couleurs forcées des boutons de navigation */
+.nav-cta a.btn-gold {
+  background-color: var(--color-gold);
+  color: var(--color-white);
+  border-color: var(--color-gold);
+}
+
+.nav-cta a.btn-primary {
+  background-color: var(--color-sage-dark);
+  color: var(--color-white);
+  border-color: transparent;
+}
