@@ -228,7 +228,7 @@
 
           <section id="refunds-section" class="admin-view" data-admin-view hidden><div class="admin-empty-state"><span class="admin-empty-icon">↩</span><h3>Chargement des remboursements</h3><p>Le module de remboursement se prépare.</p></div></section>
           <section id="clients-section" class="admin-view" data-admin-view hidden><div class="admin-empty-state"><span class="admin-empty-icon">◎</span><h3>Chargement des clients</h3><p>La base clients se prépare.</p></div></section>
-          <section id="settings-section" class="admin-view" data-admin-view hidden><div class="admin-section-heading"><div><p class="admin-eyebrow">CONFIGURATION</p><h2>Paramètres</h2></div><p class="muted">Les fonctions déjà disponibles restent accessibles ici.</p></div><div class="admin-section admin-section-inner"><h3>PRÉSENTATION DU CHEF</h3><textarea id="chef-presentation" rows="14" aria-label="Présentation du chef"></textarea><div class="admin-form-actions" style="margin-top:1rem;"><button type="button" id="save-chef-presentation-btn" class="btn btn-primary">Enregistrer</button><span id="chef-presentation-status" class="muted" aria-live="polite"></span></div><div id="chef-presentation-preview" class="admin-alert" style="margin-top:1rem;white-space:pre-wrap;" hidden></div></div>
+          <section id="settings-section" class="admin-view" data-admin-view hidden><div class="admin-section-heading"><div><p class="admin-eyebrow">CONFIGURATION</p><h2>Paramètres</h2></div><p class="muted">Les fonctions déjà disponibles restent accessibles ici.</p></div>
 <div class="admin-section admin-section-inner" id="annonces-admin-panel">
 <h3>BANDEAU D'ANNONCE DE L'ACCUEIL</h3>
 <p class="muted">Une seule annonce active à la fois. Les dates déterminent sa visibilité publique.</p>
@@ -283,6 +283,7 @@
     </div>
   </div>
   <script type="module" src="promotions.js?v=20261126"></script>
+    <script type="module" src="commandes-config.js"></script>
     <script type="module" src="admin.js?v=20260920"></script><script type="module" src="products.js"></script><script type="module" src="orders.js?v=20260926"></script><script type="module" src="counters.js"></script>
   <script type="module">
     import { auth, db, FIREBASE_READY } from "../js/firebase-init.js";
